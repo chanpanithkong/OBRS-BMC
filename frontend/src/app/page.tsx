@@ -250,13 +250,22 @@ export default function PublicStorefrontPage() {
   const router = useRouter();
   const { authenticated, principalType, locale, setLocale, theme, setTheme, tr } = useAuth();
 
+  const todayIso = new Date().toISOString().slice(0, 10);
   const tomorrowIso = new Date(Date.now() + 86400 * 1000).toISOString().slice(0, 10);
+  const addDaysIso = (baseIso: string, days: number) => {
+    const dt = new Date(`${baseIso}T00:00:00Z`);
+    if (Number.isNaN(dt.getTime())) return tomorrowIso;
+    dt.setUTCDate(dt.getUTCDate() + days);
+    return dt.toISOString().slice(0, 10);
+  };
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [stations, setStations] = useState<any[]>([]);
+  const [tripType, setTripType] = useState<"oneway" | "roundtrip">("oneway");
   const [origin, setOrigin] = useState("PP");
   const [destination, setDestination] = useState("SR");
   const [date, setDate] = useState(tomorrowIso);
+  const [returnDate, setReturnDate] = useState("");
   const [travelers, setTravelers] = useState("1");
   const [flashDeals, setFlashDeals] = useState<FlashDeal[]>(FALLBACK_FLASH_DEALS);
   const [showScrollTop, setShowScrollTop] = useState(false);
@@ -332,11 +341,13 @@ export default function PublicStorefrontPage() {
   const handleHeroSearch = (e: React.FormEvent) => {
     e.preventDefault();
     const qs = new URLSearchParams({ origin, destination, date, travelers });
+    if (returnDate) qs.set("return_date", returnDate);
     router.push(`/search?${qs.toString()}`);
   };
 
   const navigateRoute = (orig: string, dest: string) => {
     const qs = new URLSearchParams({ origin: orig, destination: dest, date, travelers });
+    if (returnDate) qs.set("return_date", returnDate);
     router.push(`/search?${qs.toString()}`);
   };
 
@@ -523,6 +534,63 @@ export default function PublicStorefrontPage() {
             onSubmit={handleHeroSearch}
             className="rounded-2xl border border-border bg-card p-4 shadow-xl shadow-slate-950/10 sm:p-5"
           >
+            {/* Trip Type Toggle & Travelers Strip */}
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-border/70 pb-3.5">
+              <div className="inline-flex rounded-xl bg-muted p-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTripType("oneway");
+                    setReturnDate("");
+                  }}
+                  className={`khmer-safe rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-all ${
+                    tripType === "oneway"
+                      ? "bg-card text-foreground shadow-2xs"
+                      : "text-muted-fg hover:text-foreground"
+                  }`}
+                >
+                  {tr("One-Way")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTripType("roundtrip");
+                    if (!returnDate || returnDate < date) {
+                      setReturnDate(addDaysIso(date, 2));
+                    }
+                  }}
+                  className={`khmer-safe rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-all ${
+                    tripType === "roundtrip"
+                      ? "bg-card text-foreground shadow-2xs"
+                      : "text-muted-fg hover:text-foreground"
+                  }`}
+                >
+                  {tr("Round-Trip")}
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <span className="khmer-safe flex items-center gap-1.5 text-xs font-semibold text-muted-fg">
+                  <Users className="h-3.5 w-3.5 text-[#EA580C]" />
+                  {tr("Travelers")}
+                </span>
+                <div className="w-36">
+                  <Select
+                    compact
+                    value={travelers}
+                    onChange={setTravelers}
+                    options={[
+                      { value: "1", label: "1 Traveler" },
+                      { value: "2", label: "2 Travelers" },
+                      { value: "3", label: "3 Travelers" },
+                      { value: "4", label: "4 Travelers" },
+                      { value: "5", label: "5 Travelers" },
+                    ]}
+                  />
+                </div>
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-12">
               <div className="lg:col-span-3">
                 <span className="khmer-safe mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-muted-fg">
@@ -545,24 +613,50 @@ export default function PublicStorefrontPage() {
                   <Calendar className="h-3.5 w-3.5 text-[#EA580C]" />
                   {tr("Departure Date")}
                 </span>
-                <Input type="date" required value={date} onChange={(e) => setDate(e.target.value)} />
+                <Input
+                  type="date"
+                  required
+                  min={todayIso}
+                  value={date}
+                  onChange={(e) => {
+                    const nextStart = e.target.value;
+                    setDate(nextStart);
+                    if (returnDate && nextStart && returnDate < nextStart) {
+                      setReturnDate(nextStart);
+                    }
+                  }}
+                />
               </div>
 
               <div className="lg:col-span-2">
-                <span className="khmer-safe mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-muted-fg">
-                  <Users className="h-3.5 w-3.5 text-[#EA580C]" />
-                  {tr("Travelers")}
-                </span>
-                <Select
-                  value={travelers}
-                  onChange={setTravelers}
-                  options={[
-                    { value: "1", label: "1 Traveler" },
-                    { value: "2", label: "2 Travelers" },
-                    { value: "3", label: "3 Travelers" },
-                    { value: "4", label: "4 Travelers" },
-                    { value: "5", label: "5 Travelers" },
-                  ]}
+                <div className="mb-1.5 flex items-center justify-between">
+                  <span className="khmer-safe flex items-center gap-1.5 text-xs font-semibold text-muted-fg">
+                    <Calendar className="h-3.5 w-3.5 text-[#EA580C]" />
+                    {tr("Return Date")}
+                  </span>
+                  {returnDate && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReturnDate("");
+                        setTripType("oneway");
+                      }}
+                      className="khmer-safe text-[11px] font-medium text-muted-fg hover:text-[#EA580C]"
+                    >
+                      {tr("Clear")}
+                    </button>
+                  )}
+                </div>
+                <Input
+                  type="date"
+                  min={date || todayIso}
+                  value={returnDate}
+                  required={tripType === "roundtrip"}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setReturnDate(val);
+                    setTripType(val ? "roundtrip" : "oneway");
+                  }}
                 />
               </div>
 
