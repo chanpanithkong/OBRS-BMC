@@ -332,8 +332,9 @@ function ChangeTripContent() {
 }
 
 export default function ChangeTripPage() {
+  const { tr } = useAuth();
   return (
-    <Suspense fallback={<div className="p-6 text-sm text-muted-fg">Loading change preview...</div>}>
+    <Suspense fallback={<div className="khmer-safe p-6 text-sm text-muted-fg">{tr("Loading change preview...")}</div>}>
       <ChangeTripContent />
     </Suspense>
   );

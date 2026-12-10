@@ -214,8 +214,9 @@ function MobileTicketContent() {
 }
 
 export default function MobileTicketPage() {
+  const { tr } = useAuth();
   return (
-    <Suspense fallback={<div className="p-6 text-sm text-muted-fg">Loading ticket...</div>}>
+    <Suspense fallback={<div className="khmer-safe p-6 text-sm text-muted-fg">{tr("Loading ticket...")}</div>}>
       <MobileTicketContent />
     </Suspense>
   );

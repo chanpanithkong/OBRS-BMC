@@ -42,6 +42,19 @@ services:
           sleep 86400
         done
 
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
   minio:
     image: bitnamilegacy/minio:latest
     restart: unless-stopped
@@ -66,10 +79,14 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_healthy
       minio:
         condition: service_started
     environment:
       DATABASE_URL: postgresql+asyncpg://obrs:obrs_secret@postgres:5432/obrs
+      REDIS_URL: redis://redis:6379/0
+      WORKER_MODE: disabled
       MINIO_ENDPOINT: http://minio:9000
       MINIO_PUBLIC_ENDPOINT: http://localhost:9000
       PG_BACKUP_DIR: /backups
@@ -87,6 +104,25 @@ services:
       interval: 10s
       timeout: 5s
       retries: 15
+
+  worker:
+    build: ./backend
+    restart: unless-stopped
+    command: ["python", "-m", "app.worker"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+asyncpg://obrs:obrs_secret@postgres:5432/obrs
+      REDIS_URL: redis://redis:6379/0
+      MINIO_ENDPOINT: http://minio:9000
+      ENVIRONMENT: development
+    volumes:
+      - artifacts:/data/artifacts
 
   frontend:
     build: ./frontend
@@ -112,5 +148,6 @@ services:
 volumes:
   pgdata: {}
   pg_backups: {}
+  redis_data: {}
   media: {}
   artifacts: {}

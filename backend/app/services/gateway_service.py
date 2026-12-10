@@ -1,0 +1,185 @@
+"""Production Gateway & Coordination Adapters (SRS Section 21 INT-01..INT-02 & Appendix A Redis)."""
+
+import asyncio
+from email.message import EmailMessage
+import hmac
+import hashlib
+import json
+import smtplib
+from typing import Any
+from urllib.parse import urlparse
+
+import httpx
+
+from app.core.config import settings
+
+
+def _parse_redis_url(url: str) -> tuple[str, int, str | None]:
+    parsed = urlparse(url)
+    host = parsed.hostname or "localhost"
+    port = parsed.port or 6379
+    password = parsed.password
+    return host, port, password
+
+
+async def _resp_command(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, *args: str) -> str:
+    parts = [f"*{len(args)}\r\n".encode("utf-8")]
+    for a in args:
+        b = str(a).encode("utf-8")
+        parts.append(f"${len(b)}\r\n".encode("utf-8") + b + b"\r\n")
+    writer.write(b"".join(parts))
+    await writer.drain()
+    line = await asyncio.wait_for(reader.readline(), timeout=2.0)
+    if not line:
+        return ""
+    prefix = line[:1]
+    payload = line[1:].decode("utf-8", errors="replace").strip()
+    if prefix == b"$":
+        length = int(payload)
+        if length < 0:
+            return ""
+        data = await asyncio.wait_for(reader.readexactly(length + 2), timeout=2.0)
+        return data[:-2].decode("utf-8", errors="replace")
+    return payload
+
+
+async def check_redis_health() -> dict[str, Any]:
+    """Appendix A: Probe Redis job-coordination and rate-limit store if REDIS_URL is configured."""
+    if not settings.REDIS_URL.strip():
+        return {"status": "in_memory_fallback", "configured": False}
+    host, port, password = _parse_redis_url(settings.REDIS_URL.strip())
+    try:
+        reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=2.0)
+        try:
+            if password:
+                await _resp_command(reader, writer, "AUTH", password)
+            pong = await _resp_command(reader, writer, "PING")
+            return {
+                "status": "healthy" if pong.upper() == "PONG" else "degraded",
+                "configured": True,
+                "endpoint": f"{host}:{port}",
+            }
+        finally:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except Exception:
+                pass
+    except Exception as exc:
+        return {
+            "status": "fallback_in_memory",
+            "configured": True,
+            "endpoint": f"{host}:{port}",
+            "detail": str(exc),
+        }
+
+
+async def try_acquire_redis_lock(lock_key: str, owner_id: str, ttl_seconds: int = 25) -> bool:
+    """Acquire short-lived distributed worker lock via Redis SET NX EX; returns True if unconfigured."""
+    if not settings.REDIS_URL.strip():
+        return True
+    host, port, password = _parse_redis_url(settings.REDIS_URL.strip())
+    try:
+        reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=2.0)
+        try:
+            if password:
+                await _resp_command(reader, writer, "AUTH", password)
+            res = await _resp_command(reader, writer, "SET", lock_key, owner_id, "NX", "EX", str(ttl_seconds))
+            return res.upper() == "OK"
+        finally:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except Exception:
+                pass
+    except Exception:
+        # Appendix A readiness requirement: cache loss must never halt inventory/hold expiry safety
+        return True
+
+
+def _send_smtp_sync(recipient: str, subject: str, body: str) -> None:
+    msg = EmailMessage()
+    msg["From"] = settings.SMTP_FROM
+    msg["To"] = recipient
+    msg["Subject"] = subject
+    msg.set_content(body)
+    with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=8) as server:
+        if settings.SMTP_USER and settings.SMTP_PASSWORD:
+            server.starttls()
+            server.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
+        server.send_message(msg)
+
+
+async def deliver_outbound_message(
+    channel: str,
+    recipient: str,
+    subject: str,
+    body: str,
+) -> dict[str, Any]:
+    """INT-02: Deliver Email via SMTP or SMS via HTTP webhook when configured; fall back to local outbox."""
+    ch = channel.strip().lower()
+    if ch == "email" and settings.SMTP_HOST.strip() and "@" in recipient:
+        try:
+            await asyncio.to_thread(_send_smtp_sync, recipient, subject, body)
+            return {"mode": "smtp_live", "delivered": True}
+        except Exception as exc:
+            return {"mode": "smtp_fallback_outbox", "delivered": False, "error": str(exc)}
+
+    if ch == "sms" and settings.SMS_WEBHOOK_URL.strip():
+        headers = {"Content-Type": "application/json"}
+        if settings.SMS_API_KEY.strip():
+            headers["Authorization"] = f"Bearer {settings.SMS_API_KEY.strip()}"
+        try:
+            async with httpx.AsyncClient(timeout=6.0) as client:
+                resp = await client.post(
+                    settings.SMS_WEBHOOK_URL.strip(),
+                    headers=headers,
+                    json={"to": recipient, "text": body, "subject": subject},
+                )
+                return {"mode": "sms_webhook_live", "delivered": resp.is_success, "http_status": resp.status_code}
+        except Exception as exc:
+            return {"mode": "sms_fallback_outbox", "delivered": False, "error": str(exc)}
+
+    return {"mode": "simulated_outbox", "delivered": True}
+
+
+async def initiate_hosted_psp_session(
+    intent_id: str,
+    booking_id: str,
+    amount: str,
+    currency: str,
+) -> dict[str, Any]:
+    """INT-01: Create hosted checkout session with external PSP adapter if PSP_GATEWAY_URL is configured."""
+    payload = {
+        "merchant": settings.PSP_MERCHANT,
+        "intent_id": intent_id,
+        "booking_id": booking_id,
+        "amount": amount,
+        "currency": currency,
+    }
+    raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    sig = hmac.new(settings.WEBHOOK_KEY.encode("utf-8"), raw, hashlib.sha256).hexdigest()
+
+    if settings.PSP_GATEWAY_URL.strip():
+        try:
+            async with httpx.AsyncClient(timeout=6.0) as client:
+                resp = await client.post(
+                    settings.PSP_GATEWAY_URL.strip(),
+                    content=raw,
+                    headers={"Content-Type": "application/json", "X-OBRS-Signature": sig},
+                )
+                if resp.is_success:
+                    data = resp.json()
+                    return {
+                        "mode": "external_psp",
+                        "checkout_url": data.get("checkout_url") or f"/checkout/pay?intent_id={intent_id}",
+                        "signature": sig,
+                    }
+        except Exception:
+            pass
+
+    return {
+        "mode": "hosted_sandbox",
+        "checkout_url": f"/checkout/pay?intent_id={intent_id}",
+        "signature": sig,
+    }

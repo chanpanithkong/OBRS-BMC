@@ -26,6 +26,7 @@ from app.core.security import utc_now
 from app.models import Hold, Session
 from app.services.domain_service import release_or_expire_hold
 from app.services.seed import seed_database
+from app.worker import run_sweep_iteration
 
 _RATE_BUCKETS: dict[str, deque[float]] = {}
 _RATE_LIMITED_PREFIXES = (
@@ -37,36 +38,11 @@ _RATE_LIMITED_PREFIXES = (
 
 
 async def _background_expiry_loop() -> None:
-    """NFR-35 & SEC-10: Periodic hold-expiry and expired-session housekeeping worker."""
+    """NFR-35 & SEC-10: Periodic hold-expiry, session revocation, and outbox housekeeping worker."""
     while True:
         try:
             await asyncio.sleep(30)
-            now = utc_now()
-            async with AsyncSessionLocal() as db:
-                expired_holds = (
-                    await db.execute(
-                        select(Hold)
-                        .where(Hold.status == "active", Hold.expires_at <= now)
-                        .limit(100)
-                        .with_for_update()
-                    )
-                ).scalars().all()
-                for h in expired_holds:
-                    await release_or_expire_hold(db, h.tenant_id, "worker:expiry_sweep", h, "expired", now)
-
-                expired_sessions = (
-                    await db.execute(
-                        select(Session)
-                        .where(Session.revoked_at.is_(None), Session.expires_at <= now)
-                        .limit(200)
-                    )
-                ).scalars().all()
-                for s in expired_sessions:
-                    s.revoked_at = now
-                    s.row_version += 1
-
-                if expired_holds or expired_sessions:
-                    await db.commit()
+            await run_sweep_iteration()
         except asyncio.CancelledError:
             break
         except Exception:
@@ -80,11 +56,16 @@ async def lifespan(app: FastAPI):
     if settings.AUTO_SEED:
         async with AsyncSessionLocal() as db:
             await seed_database(db)
-    sweep_task = asyncio.create_task(_background_expiry_loop())
+    sweep_task = (
+        asyncio.create_task(_background_expiry_loop())
+        if settings.WORKER_MODE != "disabled"
+        else None
+    )
     try:
         yield
     finally:
-        sweep_task.cancel()
+        if sweep_task:
+            sweep_task.cancel()
         await engine.dispose()
 
 

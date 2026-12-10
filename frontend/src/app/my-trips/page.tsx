@@ -275,8 +275,9 @@ function ManageBookingContent() {
 }
 
 export default function ManageBookingPage() {
+  const { tr } = useAuth();
   return (
-    <Suspense fallback={<div className="p-6 text-sm text-muted-fg">Loading booking...</div>}>
+    <Suspense fallback={<div className="khmer-safe p-6 text-sm text-muted-fg">{tr("Loading booking...")}</div>}>
       <ManageBookingContent />
     </Suspense>
   );

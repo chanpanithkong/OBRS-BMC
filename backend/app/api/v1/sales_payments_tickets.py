@@ -21,6 +21,7 @@ from app.core.deps import (
 )
 from app.core.exceptions import conflict, forbidden, not_found, unauthorized, unprocessable
 from app.core.security import ensure_utc, sha256_hex, utc_now, verify_webhook_signature
+from app.services.gateway_service import initiate_hosted_psp_session
 from app.models import (
     Artifact,
     Booking,
@@ -394,9 +395,21 @@ async def initiate_payment_intent(
     db.add(pi)
     await db.flush()
 
+    psp_session = await initiate_hosted_psp_session(
+        intent_id=str(pi.id),
+        booking_id=str(bkg.id),
+        amount=str(expected_amount),
+        currency=expected_curr,
+    )
+    checkout_url = (
+        psp_session["checkout_url"]
+        if psp_session.get("mode") == "external_psp"
+        else f"/checkout/pay?intent_id={pi.id}&provider_ref={pi.provider_ref}"
+    )
     res = {
         **serialize_model(pi),
-        "hosted_checkout_url": f"/checkout/pay?intent_id={pi.id}&provider_ref={pi.provider_ref}",
+        "hosted_checkout_url": checkout_url,
+        "psp_mode": psp_session.get("mode", "hosted_sandbox"),
         "merchant": settings.PSP_MERCHANT,
     }
     await save_idempotency(db, ctx.tenant_id, ctx.actor_ref, "payment_intents_initiate", op_key, payload, 201, res)

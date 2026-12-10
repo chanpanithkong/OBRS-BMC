@@ -20,6 +20,18 @@ class Settings(BaseSettings):
 
     PSP_MERCHANT: str = "MERCHANT_ICT_BMC_KH"
     WEBHOOK_KEY: str = "obrs-psp-webhook-hmac-secret-2026"
+    PSP_GATEWAY_URL: str = ""
+
+    REDIS_URL: str = ""
+    WORKER_MODE: str = "embedded"
+
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 587
+    SMTP_USER: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_FROM: str = "noreply@obrs.kh"
+    SMS_WEBHOOK_URL: str = ""
+    SMS_API_KEY: str = ""
 
     DEFAULT_TIMEZONE: str = "Asia/Phnom_Penh"
     DEFAULT_LOCALE: str = "en"

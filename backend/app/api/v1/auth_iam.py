@@ -36,6 +36,7 @@ from app.core.security import (
 )
 from app.models import Account, Assignment, AuditEvent, Booking, Contact, GuestChallenge, Operator, Session, Staff, Station
 from app.services.common import assert_row_version, record_audit_event, serialize_model
+from app.services.gateway_service import deliver_outbound_message
 
 router = APIRouter()
 
@@ -342,9 +343,16 @@ async def auth_challenge(
     )
     db.add(ch)
     await db.commit()
+    delivery = await deliver_outbound_message(
+        channel=channel,
+        recipient=contact_value,
+        subject="ICT BMC OBRS Verification Code",
+        body=f"Your ICT BMC OBRS 6-digit verification code is: {otp_plain} (valid for 10 minutes).",
+    )
     resp: dict[str, Any] = {
         "challenge_id": str(ch.id),
         "status": "challenge_sent",
+        "delivery_mode": delivery.get("mode", "simulated_outbox"),
         "expires_at": ch.expires_at.isoformat(),
         "action": action,
     }

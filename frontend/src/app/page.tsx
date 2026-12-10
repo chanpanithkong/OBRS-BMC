@@ -725,7 +725,7 @@ export default function PublicStorefrontPage() {
                 </div>
 
                 <h3 className="khmer-safe mt-3 text-[15px] font-bold leading-snug text-foreground">
-                  {deal.routeTitle}
+                  {tr(deal.routeTitle)}
                 </h3>
                 <p className="khmer-safe mt-1.5 text-xs text-muted-fg">
                   {tr("Apply Period")}: <span className="font-mono">{deal.applyPeriod}</span>
@@ -837,29 +837,29 @@ export default function PublicStorefrontPage() {
                       <Bus className="h-4 w-4" />
                     </div>
                     <div>
-                      <p className="text-xs font-bold text-slate-900">ICT BMC Express</p>
-                      <p className="text-[10px] font-medium text-slate-500">E-Boarding Pass</p>
+                      <p className="khmer-safe text-xs font-bold text-slate-900">{tr("ICT BMC Express")}</p>
+                      <p className="khmer-safe text-[10px] font-medium text-slate-500">{tr("E-Boarding Pass")}</p>
                     </div>
                   </div>
-                  <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700">
-                    VERIFIED
+                  <span className="khmer-safe rounded-full bg-emerald-50 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700">
+                    {tr("VERIFIED")}
                   </span>
                 </div>
 
                 <div className="mt-4 flex items-center justify-between gap-4">
                   <div className="space-y-2.5">
                     <div>
-                      <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Corridor</p>
+                      <p className="khmer-safe text-[10px] font-semibold uppercase tracking-wider text-slate-400">{tr("Corridor")}</p>
                       <p className="text-base font-extrabold text-slate-900">PP → SR</p>
-                      <p className="text-xs text-slate-500">Phnom Penh to Siem Reap</p>
+                      <p className="khmer-safe text-xs text-slate-500">{tr("Phnom Penh to Siem Reap")}</p>
                     </div>
                     <div className="flex items-center gap-4 text-xs">
                       <div>
-                        <p className="text-[10px] font-semibold uppercase text-slate-400">Seat</p>
+                        <p className="khmer-safe text-[10px] font-semibold uppercase text-slate-400">{tr("Seat")}</p>
                         <p className="font-bold text-slate-900">2A · VIP</p>
                       </div>
                       <div>
-                        <p className="text-[10px] font-semibold uppercase text-slate-400">Departure</p>
+                        <p className="khmer-safe text-[10px] font-semibold uppercase text-slate-400">{tr("Departure")}</p>
                         <p className="font-bold text-slate-900 tabular-nums">07:30</p>
                       </div>
                     </div>
@@ -973,7 +973,7 @@ export default function PublicStorefrontPage() {
                 onClick={() => navigateRoute(r.origin, r.dest)}
                 className="khmer-safe flex items-center justify-between rounded-xl border border-border bg-card px-4 py-3 text-left text-sm font-medium text-foreground transition-colors hover:border-[#EA580C]/50 hover:text-[#EA580C]"
               >
-                <span>{r.label}</span>
+                <span>{tr(r.label)}</span>
                 <ArrowRight className="h-3.5 w-3.5 shrink-0 text-muted-fg" />
               </button>
             ))}
@@ -992,7 +992,7 @@ export default function PublicStorefrontPage() {
                 onClick={() => navigateRoute(r.origin, r.dest)}
                 className="khmer-safe flex items-center justify-between rounded-xl border border-border bg-card px-4 py-3 text-left text-sm font-medium text-foreground transition-colors hover:border-[#EA580C]/50 hover:text-[#EA580C]"
               >
-                <span>{r.label}</span>
+                <span>{tr(r.label)}</span>
                 <ArrowRight className="h-3.5 w-3.5 shrink-0 text-muted-fg" />
               </button>
             ))}
@@ -1068,9 +1068,9 @@ export default function PublicStorefrontPage() {
               {PAYMENT_BADGES.map((p) => (
                 <span
                   key={p}
-                  className="flex items-center justify-center rounded-lg border border-border bg-card px-2.5 py-2 text-xs font-semibold text-foreground shadow-2xs"
+                  className="khmer-safe flex items-center justify-center rounded-lg border border-border bg-card px-2.5 py-2 text-xs font-semibold text-foreground shadow-2xs"
                 >
-                  {p}
+                  {tr(p)}
                 </span>
               ))}
             </div>

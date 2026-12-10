@@ -19,6 +19,7 @@ from app.core.deps import PrincipalContext, get_current_principal, require_permi
 from app.core.exceptions import conflict, forbidden, not_found, unprocessable
 from app.core.rbac import ACTION_FLAGS, DEFAULT_RBAC_MATRIX, MODULES, ROLE_DEFINITIONS
 from app.core.security import sha256_hex, utc_now
+from app.services.gateway_service import check_redis_health, deliver_outbound_message
 from app.models import (
     Account,
     Attachment,
@@ -400,10 +401,17 @@ async def dispatch_message_action(
                 await db.commit()
                 return {**serialize_model(msg), "suppressed_by_consent": True}
 
+    recipient = str(payload.get("recipient") or "passenger@obrs.kh")
+    delivery = await deliver_outbound_message(
+        channel=msg.channel,
+        recipient=recipient,
+        subject=f"ICT BMC OBRS — {msg.purpose_code}",
+        body=f"OBRS Notification ({msg.occurrence_key})",
+    )
     msg.delivery_state = "sent"
     msg.row_version += 1
     await db.commit()
-    return {**serialize_model(msg), "suppressed_duplicate": False}
+    return {**serialize_model(msg), "suppressed_duplicate": False, "delivery_mode": delivery.get("mode")}
 
 
 @router.post("/imports/{id}/validate")
@@ -987,6 +995,7 @@ async def get_system_health(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     minio_info = await check_minio_health()
+    redis_info = await check_redis_health()
     backup_dir = Path(settings.PG_BACKUP_DIR)
     backups = sorted(backup_dir.glob("*.dump.gz")) if backup_dir.exists() else []
     pg_backup_info = {
@@ -1026,9 +1035,17 @@ async def get_system_health(
         "sequences": [serialize_model(s) for s in seqs],
         "integrations": {
             "MINIO": minio_info,
+            "REDIS": redis_info,
             "PG_BACKUP": pg_backup_info,
-            "PSP_WEBHOOK": {"status": "configured", "merchant": settings.PSP_MERCHANT},
-            "MESSAGING_OUTBOX": {"status": "healthy"},
+            "PSP_WEBHOOK": {
+                "status": "live_gateway" if settings.PSP_GATEWAY_URL.strip() else "configured_sandbox",
+                "merchant": settings.PSP_MERCHANT,
+            },
+            "MESSAGING_OUTBOX": {
+                "status": "healthy",
+                "email_mode": "smtp_live" if settings.SMTP_HOST.strip() else "simulated_outbox",
+                "sms_mode": "sms_webhook_live" if settings.SMS_WEBHOOK_URL.strip() else "simulated_outbox",
+            },
         },
     }
 
