@@ -45,6 +45,8 @@ interface FlashDeal {
   origUsd: number;
   originCode: string;
   destCode: string;
+  serviceCode?: string;
+  pickupDate?: string;
   tripId?: string;
   fromCallId?: string;
   toCallId?: string;
@@ -283,21 +285,23 @@ export default function PublicStorefrontPage() {
         const items: any[] = res.items || [];
         if (items.length > 0) {
           const liveDeals: FlashDeal[] = items.slice(0, 4).map((t, idx) => {
-            const basePrice = Number(t.base_fare_usd || t.fare_usd || 14);
-            const salePrice = Math.max(8, Math.round(basePrice * 0.9 * 100) / 100);
-            const depTime = t.departure_time
-              ? new Date(t.departure_time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false })
-              : "08:00";
+            const salePrice = Number(t.starting_fare || t.base_fare_usd || 12);
+            const origPrice = Math.round((salePrice + 3) * 100) / 100;
+            const depTime = t.revised_boarding_local_time || t.boarding_local_time || "08:00";
+            const fromCode = t.from_station_code || "PP";
+            const toCode = t.to_station_code || "SR";
             return {
               id: `${t.trip_id}-${idx}`,
               routeTitle: t.route_name || "Phnom Penh to Siem Reap",
-              corridorBadge: "PP → SR",
+              corridorBadge: `${fromCode} → ${toCode}`,
               timeLabel: depTime,
-              applyPeriod: `${tomorrowIso} – 2026-12-31`,
+              applyPeriod: `${t.pickup_local_date || tomorrowIso} – 2026-12-31`,
               saleUsd: salePrice,
-              origUsd: Math.max(basePrice, salePrice + 2),
-              originCode: "PP",
-              destCode: "SR",
+              origUsd: origPrice,
+              originCode: fromCode,
+              destCode: toCode,
+              serviceCode: t.service_code || "T01",
+              pickupDate: t.pickup_local_date || tomorrowIso,
               tripId: t.trip_id,
               fromCallId: t.from_call_id,
               toCallId: t.to_call_id,
@@ -357,7 +361,11 @@ export default function PublicStorefrontPage() {
         trip_id: deal.tripId,
         from_call_id: deal.fromCallId,
         to_call_id: deal.toCallId,
-        travelers: "1",
+        pax: travelers,
+        date: deal.pickupDate || date,
+        svc: deal.serviceCode || "T01",
+        orig: deal.originCode,
+        dest: deal.destCode,
       });
       router.push(`/seats?${qs.toString()}`);
       return;
