@@ -4,16 +4,19 @@ import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { CheckCircle2, Clock, CreditCard, Lock, QrCode, Ticket } from "lucide-react";
 import { useAuth } from "@/components/auth-provider";
+import { ContactOtpVerifier, OtpChannel } from "@/components/contact-otp-verifier";
 import { Badge, Button, FieldLabel, Input, PageHeader, Section, Select, TableEmpty } from "@/components/ui";
 import { apiFetch, formatMoney } from "@/lib/api";
 
 export default function CheckoutPayPage() {
   const router = useRouter();
-  const { user, tr } = useAuth();
+  const { authenticated, user, tr, applyAuthResponse } = useAuth();
 
   const [ctxData, setCtxData] = useState<any | null>(null);
   const [travelers, setTravelers] = useState<{ name_display: string; category: string }[]>([]);
+  const [contactChannel, setContactChannel] = useState<OtpChannel>("email");
   const [contactEmail, setContactEmail] = useState("");
+  const [otpVerified, setOtpVerified] = useState(false);
   const [tenderCode, setTenderCode] = useState("HOSTED_CARD");
   const [remainingSecs, setRemainingSecs] = useState<number>(600);
   const [submitting, setSubmitting] = useState(false);
@@ -33,7 +36,10 @@ export default function CheckoutPayPage() {
         category: "ADULT",
       }))
     );
-    setContactEmail(user?.email || parsed.guestContact || "passenger@pp01.obrs.kh");
+    const initialContact = parsed.guestContact || user?.email || "passenger@pp01.obrs.kh";
+    setContactEmail(initialContact);
+    setContactChannel(parsed.contactChannel || (initialContact.includes("@") ? "email" : "sms"));
+    setOtpVerified(Boolean(parsed.otpVerified));
   }, [user]);
 
   // Advisory countdown without aria-live spamming assistive technology every second (NFR-23)
@@ -52,6 +58,10 @@ export default function CheckoutPayPage() {
   const handleHostedPaymentAndConfirm = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!ctxData) return;
+    if (!otpVerified) {
+      setErrorMsg(tr("Please confirm your email or phone number with the 6-digit OTP before issuing tickets."));
+      return;
+    }
     setSubmitting(true);
     setErrorMsg("");
     try {
@@ -63,7 +73,7 @@ export default function CheckoutPayPage() {
           travelers,
           contact: {
             contact_value: contactEmail.trim(),
-            channel: contactEmail.includes("@") ? "email" : "sms",
+            channel: contactChannel,
             purpose: "service",
           },
           channel: "web",
@@ -260,15 +270,34 @@ export default function CheckoutPayPage() {
                   </div>
                 ))}
 
-                <div>
-                  <FieldLabel required>Ticket & Disruption Service Contact</FieldLabel>
-                  <Input
-                    required
-                    value={contactEmail}
-                    onChange={(e) => setContactEmail(e.target.value)}
-                    placeholder="passenger@pp01.obrs.kh"
-                  />
-                </div>
+                <ContactOtpVerifier
+                  channel={contactChannel}
+                  contactValue={contactEmail}
+                  verified={otpVerified}
+                  onChannelChange={(ch) => {
+                    setContactChannel(ch);
+                    if (ch === "sms" && contactEmail.includes("@")) {
+                      setContactEmail("+855 12 345 678");
+                    } else if (ch === "email" && !contactEmail.includes("@")) {
+                      setContactEmail(user?.email || "passenger@pp01.obrs.kh");
+                    }
+                  }}
+                  onContactChange={setContactEmail}
+                  onResetVerification={() => setOtpVerified(false)}
+                  onVerified={({ contactValue, channel, authPayload }) => {
+                    setContactEmail(contactValue);
+                    setContactChannel(channel);
+                    setOtpVerified(true);
+                    setErrorMsg("");
+                    if (!authenticated && authPayload) {
+                      applyAuthResponse({
+                        ...authPayload,
+                        principal_type: "guest",
+                        user: { email: contactValue, full_name: "Verified Guest", role_code: "PAX" },
+                      });
+                    }
+                  }}
+                />
               </div>
             </Section>
           </div>
@@ -309,12 +338,17 @@ export default function CheckoutPayPage() {
                   type="submit"
                   variant="primary"
                   size="lg"
-                  disabled={submitting || remainingSecs === 0}
+                  disabled={submitting || remainingSecs === 0 || !otpVerified}
                   className="w-full"
                 >
                   <Lock className="h-4 w-4" />
                   {submitting ? tr("Authorizing with PSP...") : tr("Authorize Hosted Payment & Issue Tickets")}
                 </Button>
+                {!otpVerified && (
+                  <p className="khmer-safe text-center text-xs text-muted-fg">
+                    {tr("Confirm your Email or Phone Number with OTP on the left to enable checkout.")}
+                  </p>
+                )}
               </div>
             </Section>
           </div>

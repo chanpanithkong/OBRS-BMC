@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, ArrowRight, Clock, Receipt, ShieldAlert, Tag } from "lucide-react";
 import { useAuth } from "@/components/auth-provider";
+import { ContactOtpVerifier, OtpChannel } from "@/components/contact-otp-verifier";
 import { Badge, Button, FieldLabel, Input, PageHeader, Section, TableEmpty } from "@/components/ui";
 import { apiFetch, formatMoney } from "@/lib/api";
 
@@ -14,7 +15,9 @@ export default function CheckoutQuotePage() {
   const [cart, setCart] = useState<any | null>(null);
   const [promoCode, setPromoCode] = useState("");
   const [quote, setQuote] = useState<any | null>(null);
+  const [contactChannel, setContactChannel] = useState<OtpChannel>("email");
   const [guestContact, setGuestContact] = useState("guest.traveler@obrs.kh");
+  const [otpVerified, setOtpVerified] = useState(false);
   const [loading, setLoading] = useState(false);
   const [acquiring, setAcquiring] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
@@ -64,34 +67,13 @@ export default function CheckoutQuotePage() {
 
   const handleAcquireHoldAndProceed = async () => {
     if (!cart || !quote) return;
+    if (!authenticated && !otpVerified) {
+      setErrorMsg(tr("Please confirm your email or phone number with the 6-digit OTP before locking seats."));
+      return;
+    }
     setAcquiring(true);
     setErrorMsg("");
     try {
-      // Section 15.1.1: Bootstrap verified guest checkout session automatically if not signed in
-      if (!authenticated) {
-        const ch = await apiFetch("/auth/challenge", {
-          method: "POST",
-          skipAuth: true,
-          body: JSON.stringify({
-            contact_value: guestContact.trim() || "guest.traveler@obrs.kh",
-            action: "checkout",
-          }),
-        });
-        const ver = await apiFetch("/auth/challenge", {
-          method: "POST",
-          skipAuth: true,
-          body: JSON.stringify({
-            challenge_id: ch.challenge_id,
-            code: ch.challenge_code_preview || "000000",
-          }),
-        });
-        applyAuthResponse({
-          ...ver,
-          principal_type: "guest",
-          user: { email: guestContact, full_name: "Verified Guest", role_code: "PAX" },
-        });
-      }
-
       const hold = await apiFetch("/holds/acquire", {
         method: "POST",
         idempotencyKey: `web-hold-${quote.id}`,
@@ -116,6 +98,8 @@ export default function CheckoutQuotePage() {
             quote,
             hold,
             guestContact,
+            contactChannel,
+            otpVerified,
           })
         );
       }
@@ -214,15 +198,30 @@ export default function CheckoutQuotePage() {
             </div>
 
             {!authenticated && (
-              <div>
-                <FieldLabel required>Guest Reachable Service Email / Phone (FR-056)</FieldLabel>
-                <Input
-                  required
-                  value={guestContact}
-                  onChange={(e) => setGuestContact(e.target.value)}
-                  placeholder="guest.traveler@obrs.kh"
-                />
-              </div>
+              <ContactOtpVerifier
+                channel={contactChannel}
+                contactValue={guestContact}
+                verified={otpVerified}
+                onChannelChange={(ch) => {
+                  setContactChannel(ch);
+                  setGuestContact(ch === "email" ? "guest.traveler@obrs.kh" : "+855 12 345 678");
+                }}
+                onContactChange={setGuestContact}
+                onResetVerification={() => setOtpVerified(false)}
+                onVerified={({ contactValue, channel, authPayload }) => {
+                  setGuestContact(contactValue);
+                  setContactChannel(channel);
+                  setOtpVerified(true);
+                  setErrorMsg("");
+                  if (authPayload) {
+                    applyAuthResponse({
+                      ...authPayload,
+                      principal_type: "guest",
+                      user: { email: contactValue, full_name: "Verified Guest", role_code: "PAX" },
+                    });
+                  }
+                }}
+              />
             )}
           </div>
         </Section>
@@ -294,12 +293,17 @@ export default function CheckoutQuotePage() {
                 variant="primary"
                 size="lg"
                 className="w-full"
-                disabled={acquiring}
+                disabled={acquiring || (!authenticated && !otpVerified)}
                 onClick={handleAcquireHoldAndProceed}
               >
                 {acquiring ? tr("Locking Seats...") : tr("Lock Seats & Continue to Payment")}
                 <ArrowRight className="h-4 w-4" />
               </Button>
+              {!authenticated && !otpVerified && (
+                <p className="khmer-safe text-center text-xs text-muted-fg">
+                  {tr("Complete Email or Phone OTP verification above to continue.")}
+                </p>
+              )}
             </div>
           ) : (
             <p className="khmer-safe py-6 text-center text-xs text-muted-fg">{tr("Calculating fare...")}</p>
