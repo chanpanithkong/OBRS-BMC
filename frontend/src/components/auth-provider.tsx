@@ -76,6 +76,7 @@ export interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 const PUBLIC_PASSENGER_PATHS = [
+  "/",
   "/login",
   "/search",
   "/seats",
@@ -88,7 +89,7 @@ const PUBLIC_PASSENGER_PATHS = [
 
 export function isPublicPassengerPath(pathname: string): boolean {
   const stripped = pathname.replace(/^\/(en|km)(?=\/|$)/, "") || "/";
-  return PUBLIC_PASSENGER_PATHS.some((p) => stripped === p || stripped.startsWith(`${p}/`));
+  return PUBLIC_PASSENGER_PATHS.some((p) => (p === "/" ? stripped === "/" : stripped === p || stripped.startsWith(`${p}/`)));
 }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {

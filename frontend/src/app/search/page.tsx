@@ -30,16 +30,23 @@ export default function PassengerSearchPage() {
       .catch(() => {});
   }, []);
 
-  const runSearch = async (e?: React.FormEvent) => {
+  const runSearch = async (
+    e?: React.FormEvent,
+    overrides?: { origin?: string; destination?: string; date?: string; travelers?: string }
+  ) => {
     if (e) e.preventDefault();
+    const o = overrides?.origin ?? origin;
+    const d = overrides?.destination ?? destination;
+    const dt = overrides?.date ?? date;
+    const trv = overrides?.travelers ?? travelers;
     setLoading(true);
     setSearched(true);
     try {
       const qs = new URLSearchParams({
-        origin,
-        destination,
-        date,
-        travelers,
+        origin: o,
+        destination: d,
+        date: dt,
+        travelers: trv,
       });
       const res = await apiFetch(`/trips/search?${qs.toString()}`, { skipAuth: true });
       setResults(res.items || []);
@@ -51,7 +58,20 @@ export default function PassengerSearchPage() {
   };
 
   useEffect(() => {
-    runSearch();
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      const qOrigin = params.get("origin") || "PP";
+      const qDest = params.get("destination") || "SR";
+      const qDate = params.get("date") || tomorrowIso;
+      const qTravelers = params.get("travelers") || "2";
+      setOrigin(qOrigin);
+      setDestination(qDest);
+      setDate(qDate);
+      setTravelers(qTravelers);
+      runSearch(undefined, { origin: qOrigin, destination: qDest, date: qDate, travelers: qTravelers });
+    } else {
+      runSearch();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

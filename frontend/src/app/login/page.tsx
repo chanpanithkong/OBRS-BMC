@@ -75,7 +75,7 @@ export default function LoginPage() {
       if (res.principal_type === "passenger") {
         router.push("/search");
       } else {
-        router.push("/");
+        router.push("/dashboard");
       }
     } catch (err: any) {
       setErrorMsg(err?.message || "Authentication failed");
@@ -143,6 +143,13 @@ export default function LoginPage() {
                 <h1 className="khmer-safe text-lg font-bold text-foreground">
                   {tr("ICT BMC Online Bus Reservation System")}
                 </h1>
+                <button
+                  type="button"
+                  onClick={() => router.push("/")}
+                  className="khmer-safe mt-0.5 text-xs font-medium text-primary hover:underline"
+                >
+                  ← {tr("Back to Public Website")}
+                </button>
                 <p className="khmer-safe text-xs text-muted-fg">
                   {tr("ISO/IEC/IEEE 29148 Enterprise Intercity Platform · v1.0")}
                 </p>

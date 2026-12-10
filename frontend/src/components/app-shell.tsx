@@ -148,7 +148,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const commandItems = useMemo(() => {
     const base = [
-      { label: "Dashboard", sub: "Executive Overview", href: "/" },
+      { label: "Public Website", sub: "Express Storefront & Quick Booking", href: "/" },
+      { label: "Dashboard", sub: "Executive Overview", href: "/dashboard" },
       { label: "Find a Bus", sub: "UI-SCH-11 · Passenger Search", href: "/search" },
       { label: "Choose Seats", sub: "UI-INV-12 · Seat Map & List", href: "/seats" },
       { label: "Manage Booking", sub: "UI-BKG-15 · Retrieve PNR & Tickets", href: "/my-trips" },
@@ -179,8 +180,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const rateKhr = Number(operator?.exchange_rate_khr || 4000);
 
-  // Dedicated full-bleed Login layout (after all hooks to keep hook order stable)
-  if (cleanPath === "/login") {
+  // Dedicated full-bleed Public Storefront & Login layouts (after all hooks to keep hook order stable)
+  if (cleanPath === "/" || cleanPath === "/login") {
     return <>{children}</>;
   }
 
@@ -202,7 +203,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       >
         {/* Brand Header */}
         <div className="flex h-16 items-center justify-between border-b border-border px-4">
-          <Link href={authenticated && principalType === "staff" ? "/" : "/search"} className="flex items-center gap-3 min-w-0">
+          <Link href={authenticated && principalType === "staff" ? "/dashboard" : "/"} className="flex items-center gap-3 min-w-0">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-fg shadow-sm">
               <Bus className="h-5 w-5" />
             </div>
@@ -237,10 +238,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </p>
             )}
             <div className="space-y-1">
+              <NavItem
+                href="/"
+                active={cleanPath === "/"}
+                icon={<Globe className="h-4 w-4" />}
+                label={tr("Public Website")}
+                collapsed={sidebarCollapsed}
+              />
               {authenticated && principalType === "staff" && (
                 <NavItem
-                  href="/"
-                  active={cleanPath === "/"}
+                  href="/dashboard"
+                  active={cleanPath === "/dashboard"}
                   icon={<LayoutDashboard className="h-4 w-4" />}
                   label={tr("Dashboard")}
                   collapsed={sidebarCollapsed}
