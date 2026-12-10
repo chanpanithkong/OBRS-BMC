@@ -1,1 +1,31 @@
-/frontend/node_modules
+# Python / Backend
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+*.sqlite3
+*.db
+
+# Node / Next.js Frontend
+/frontend/node_modules/
+/frontend/.next/
+/frontend/out/
+/frontend/tsconfig.tsbuildinfo
+/frontend/pnpm-workspace.yaml
+npm-debug.log*
+pnpm-debug.log*
+
+# Environment & Secrets
+.env
+.env.local
+.env.*.local
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -138,11 +138,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     }
   };
 
-  // Dedicated full-bleed Login layout
-  if (cleanPath === "/login") {
-    return <>{children}</>;
-  }
-
   const visibleModuleGroups = useMemo(() => {
     if (!authenticated || principalType !== "staff") return [];
     return OPS_MODULE_GROUPS.map((g) => ({
@@ -183,6 +178,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }, [cmdQuery, authenticated, principalType, can, tr]);
 
   const rateKhr = Number(operator?.exchange_rate_khr || 4000);
+
+  // Dedicated full-bleed Login layout (after all hooks to keep hook order stable)
+  if (cleanPath === "/login") {
+    return <>{children}</>;
+  }
 
   return (
     <div className="flex min-h-screen bg-background text-foreground">

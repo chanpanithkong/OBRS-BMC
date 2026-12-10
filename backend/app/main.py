@@ -1,7 +1,10 @@
 """FastAPI Application Entrypoint, Lifespan Seeder & Background Expiry Sweeper for ICT BMC OBRS v1.0."""
 
 import asyncio
+from collections import deque
 from contextlib import asynccontextmanager
+import time
+import uuid
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -20,13 +23,21 @@ from app.core.config import settings
 from app.core.database import AsyncSessionLocal, Base, engine
 from app.core.exceptions import ApiException
 from app.core.security import utc_now
-from app.models import Hold
+from app.models import Hold, Session
 from app.services.domain_service import release_or_expire_hold
 from app.services.seed import seed_database
 
+_RATE_BUCKETS: dict[str, deque[float]] = {}
+_RATE_LIMITED_PREFIXES = (
+    "/api/v1/auth/login",
+    "/api/v1/bookings/retrieve",
+    "/api/v1/trips/search",
+    "/api/v1/scans",
+)
+
 
 async def _background_expiry_loop() -> None:
-    """NFR-35: Periodic hold-expiry housekeeping worker."""
+    """NFR-35 & SEC-10: Periodic hold-expiry and expired-session housekeeping worker."""
     while True:
         try:
             await asyncio.sleep(30)
@@ -42,7 +53,19 @@ async def _background_expiry_loop() -> None:
                 ).scalars().all()
                 for h in expired_holds:
                     await release_or_expire_hold(db, h.tenant_id, "worker:expiry_sweep", h, "expired", now)
-                if expired_holds:
+
+                expired_sessions = (
+                    await db.execute(
+                        select(Session)
+                        .where(Session.revoked_at.is_(None), Session.expires_at <= now)
+                        .limit(200)
+                    )
+                ).scalars().all()
+                for s in expired_sessions:
+                    s.revoked_at = now
+                    s.row_version += 1
+
+                if expired_holds or expired_sessions:
                     await db.commit()
         except asyncio.CancelledError:
             break
@@ -78,7 +101,53 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Correlation-ID", "X-Request-ID"],
 )
+
+
+@app.middleware("http")
+async def correlation_security_and_rate_limit_middleware(request: Request, call_next):
+    """NFR-43 & SEC-27: Inject X-Correlation-ID, OWASP headers, and sliding-window rate limits."""
+    corr_id = (
+        request.headers.get("x-correlation-id")
+        or request.headers.get("x-request-id")
+        or str(uuid.uuid4())
+    )
+    path = request.url.path
+    if settings.RATE_LIMIT_PER_MINUTE > 0 and any(path.startswith(p) for p in _RATE_LIMITED_PREFIXES):
+        client_ip = request.client.host if request.client else "127.0.0.1"
+        op_hint = request.headers.get("x-operator-code") or "GLOBAL"
+        bucket_key = f"{client_ip}:{op_hint}:{path}"
+        now_ts = time.monotonic()
+        window = _RATE_BUCKETS.setdefault(bucket_key, deque())
+        while window and (now_ts - window[0]) > 60.0:
+            window.popleft()
+        if len(window) >= settings.RATE_LIMIT_PER_MINUTE:
+            return JSONResponse(
+                status_code=429,
+                content={
+                    "error": {
+                        "code": "RATE_LIMITED",
+                        "message": "Rate limit exceeded for protected endpoint (SEC-27)",
+                        "details": {"limit_per_minute": settings.RATE_LIMIT_PER_MINUTE},
+                    },
+                    "detail": "Rate limit exceeded",
+                },
+                headers={
+                    "Retry-After": "60",
+                    "X-Correlation-ID": corr_id,
+                    "X-Request-ID": corr_id,
+                },
+            )
+        window.append(now_ts)
+
+    response = await call_next(request)
+    response.headers["X-Correlation-ID"] = corr_id
+    response.headers["X-Request-ID"] = corr_id
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    return response
 
 
 @app.exception_handler(ApiException)

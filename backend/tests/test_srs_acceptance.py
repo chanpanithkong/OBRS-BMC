@@ -73,11 +73,14 @@ def _hdr(auth: dict, extra: dict | None = None) -> dict[str, str]:
 
 @pytest.mark.asyncio
 async def test_registry_294_endpoints_and_health(client: httpx.AsyncClient):
-    """Verify live /health/live, /health/ready, and 294/294 SRS API endpoint parity."""
-    r1 = await client.get("/health/live")
+    """Verify live /health/live, /health/ready, correlation/security headers, and 294/294 SRS API endpoint parity."""
+    r1 = await client.get("/health/live", headers={"X-Correlation-ID": "corr-obrs-test-001"})
     assert r1.status_code == 200 and r1.json()["status"] == "alive"
+    assert r1.headers.get("x-correlation-id") == "corr-obrs-test-001"
+    assert r1.headers.get("x-content-type-options") == "nosniff"
     r2 = await client.get("/health/ready")
     assert r2.status_code == 200 and r2.json()["status"] == "ready"
+    assert r2.headers.get("x-correlation-id")
 
     reg_path = Path(__file__).resolve().parents[2] / "docs" / "srs_registry.json"
     reg = json.loads(reg_path.read_text(encoding="utf-8"))

@@ -29,6 +29,7 @@ class Settings(BaseSettings):
 
     MAX_LOGIN_ATTEMPTS: int = 5
     LOCKOUT_MINUTES: int = 15
+    RATE_LIMIT_PER_MINUTE: int = 300
 
     MINIO_ENDPOINT: str = "http://minio:9000"
     MINIO_PUBLIC_ENDPOINT: str = "http://localhost:9000"
