@@ -1,0 +1,283 @@
+"use client";
+
+import React, { Suspense, useEffect, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Download, QrCode, RefreshCw, Repeat, Search, Ticket } from "lucide-react";
+import { useAuth } from "@/components/auth-provider";
+import {
+  Badge,
+  Button,
+  FieldLabel,
+  Input,
+  PageHeader,
+  Section,
+  statusToTone,
+  TableEmpty,
+} from "@/components/ui";
+import { apiFetch, downloadFile, formatMoney } from "@/lib/api";
+
+function ManageBookingContent() {
+  const router = useRouter();
+  const sp = useSearchParams();
+  const { authenticated, tr, trStatus, applyAuthResponse } = useAuth();
+
+  const [pnrInput, setPnrInput] = useState(sp.get("pnr") || "");
+  const [contactInput, setContactInput] = useState("passenger@pp01.obrs.kh");
+  const [bookingList, setBookingList] = useState<any[]>([]);
+  const [detail, setDetail] = useState<any | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState("");
+
+  useEffect(() => {
+    if (authenticated) {
+      apiFetch("/bookings?page_size=20")
+        .then((res) => setBookingList(res.items || []))
+        .catch(() => {});
+    }
+    const qPnr = sp.get("pnr");
+    if (qPnr && authenticated) {
+      retrieveByPnr(qPnr);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authenticated]);
+
+  const retrieveByPnr = async (targetPnr: string) => {
+    setLoading(true);
+    setErrorMsg("");
+    try {
+      if (!authenticated) {
+        // Complete scoped guest retrieval challenge first (FR-060, FR-062)
+        const ch = await apiFetch("/auth/challenge", {
+          method: "POST",
+          skipAuth: true,
+          body: JSON.stringify({
+            pnr: targetPnr.trim().toUpperCase(),
+            contact_value: contactInput.trim(),
+            action: "retrieve",
+          }),
+        });
+        const ver = await apiFetch("/auth/challenge", {
+          method: "POST",
+          skipAuth: true,
+          body: JSON.stringify({
+            challenge_id: ch.challenge_id,
+            code: ch.challenge_code_preview || "000000",
+          }),
+        });
+        applyAuthResponse({
+          ...ver,
+          principal_type: "guest",
+          user: { email: contactInput, full_name: "Verified Guest", role_code: "PAX" },
+        });
+      }
+      const res = await apiFetch("/bookings/retrieve", {
+        method: "POST",
+        body: JSON.stringify({ pnr: targetPnr.trim().toUpperCase() }),
+      });
+      setDetail(res);
+      if (typeof window !== "undefined") {
+        window.sessionStorage.setItem("obrs_last_booking", JSON.stringify(res));
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || "Could not verify access to booking PNR");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        icon={<Ticket className="h-5 w-5" />}
+        title="Manage Booking & Tickets"
+        subtitle="UI-BKG-15 · Scoped retrieval verification, printable PDF artifacts, and partial change/cancellation (FR-060, FR-062, FR-085)"
+      />
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        {/* Retrieval Form & My Bookings List */}
+        <div className="space-y-6 lg:col-span-5">
+          <Section
+            title="Retrieve Booking by PNR"
+            description="FR-062: Records are never disclosed on PNR alone without verified ownership"
+          >
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                retrieveByPnr(pnrInput);
+              }}
+              className="space-y-4"
+            >
+              <div>
+                <FieldLabel required>Booking Locator (PNR)</FieldLabel>
+                <Input
+                  required
+                  value={pnrInput}
+                  onChange={(e) => setPnrInput(e.target.value.toUpperCase())}
+                  placeholder="OB7K4M"
+                />
+              </div>
+              {!authenticated && (
+                <div>
+                  <FieldLabel required>Booking Contact (Email or Phone)</FieldLabel>
+                  <Input
+                    required
+                    value={contactInput}
+                    onChange={(e) => setContactInput(e.target.value)}
+                    placeholder="passenger@pp01.obrs.kh"
+                  />
+                </div>
+              )}
+              {errorMsg && (
+                <p className="khmer-safe rounded-lg border border-danger/25 bg-danger-soft px-3 py-2 text-xs text-danger">
+                  {errorMsg}
+                </p>
+              )}
+              <Button type="submit" variant="primary" disabled={loading} className="w-full">
+                <Search className="h-4 w-4" />
+                {loading ? tr("Verifying...") : tr("Verify & Retrieve Itinerary")}
+              </Button>
+            </form>
+          </Section>
+
+          {bookingList.length > 0 && (
+            <Section title="Your Verified Bookings" description="Click any reservation to inspect entitlements">
+              <div className="space-y-2">
+                {bookingList.map((b) => (
+                  <button
+                    key={b.id}
+                    type="button"
+                    onClick={() => {
+                      setPnrInput(b.pnr);
+                      retrieveByPnr(b.pnr);
+                    }}
+                    className="flex w-full items-center justify-between rounded-xl border border-border p-3 text-left transition-colors hover:border-primary hover:bg-card-hover"
+                  >
+                    <div>
+                      <p className="font-mono text-sm font-bold text-primary">{b.pnr}</p>
+                      <p className="text-xs text-muted-fg tabular-nums">{b.origin_service_date}</p>
+                    </div>
+                    <div className="text-right">
+                      <Badge tone={statusToTone(b.status)} dot>
+                        {trStatus(b.status)}
+                      </Badge>
+                      <p className="mt-1 text-xs font-bold tabular-nums">{formatMoney(b.total, b.currency)}</p>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </Section>
+          )}
+        </div>
+
+        {/* Selected Booking Detail & Tickets */}
+        <div className="lg:col-span-7">
+          <Section
+            title="Itinerary & Active Boarding Passes"
+            description="FR-085: Download printable PDF or open mobile QR pass even if email delivery timed out"
+            actions={
+              detail && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => router.push(`/my-trips/change?pnr=${encodeURIComponent(detail.pnr)}`)}
+                >
+                  <Repeat className="h-3.5 w-3.5" />
+                  {tr("Cancel or Exchange Traveler")}
+                </Button>
+              )
+            }
+          >
+            {!detail ? (
+              <TableEmpty message="Enter a PNR or choose a booking on the left to inspect tickets." />
+            ) : (
+              <div className="space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-muted/30 p-4">
+                  <div>
+                    <p className="font-mono text-lg font-black text-primary">PNR: {detail.pnr}</p>
+                    <p className="khmer-safe text-xs text-muted-fg">
+                      {tr("Service Date")}: {detail.origin_service_date} · {tr("Total Paid")}:{" "}
+                      <strong>{formatMoney(detail.total, detail.currency)}</strong>
+                    </p>
+                  </div>
+                  <Badge tone={statusToTone(detail.status)} dot>
+                    {trStatus(detail.status)}
+                  </Badge>
+                </div>
+
+                <div className="space-y-3">
+                  {(detail.tickets || []).map((tkt: any) => {
+                    const snap = tkt.snapshot || {};
+                    const art = tkt.artifacts?.[0];
+                    return (
+                      <div
+                        key={tkt.id}
+                        className="flex flex-col justify-between gap-3 rounded-xl border border-border p-4 sm:flex-row sm:items-center"
+                      >
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-xs font-bold text-foreground">{tkt.serial}</span>
+                            <Badge tone={statusToTone(tkt.status)} dot>
+                              {trStatus(tkt.status)}
+                            </Badge>
+                            <Badge tone="neutral">{`Rev ${tkt.revision}`}</Badge>
+                          </div>
+                          <p className="khmer-safe mt-1.5 text-sm font-bold text-foreground">
+                            {snap.traveler_name} · {tr("Seat")} {snap.seat_label}
+                          </p>
+                          <p className="khmer-safe mt-0.5 text-xs text-muted-fg">
+                            {snap.from_station_code} ({snap.departure_local}) → {snap.to_station_code} (
+                            {snap.arrival_local})
+                          </p>
+                          <p className="khmer-safe mt-0.5 text-[11px] text-muted-fg">
+                            {tr("Pickup")}: {snap.from_boarding_address}
+                          </p>
+                        </div>
+
+                        <div className="flex shrink-0 flex-wrap gap-2">
+                          {tkt.status === "issued" && (
+                            <Button
+                              variant="primary"
+                              size="sm"
+                              onClick={() =>
+                                router.push(
+                                  `/ticket?pnr=${encodeURIComponent(detail.pnr)}&ticket_id=${encodeURIComponent(tkt.id)}`
+                                )
+                              }
+                            >
+                              <QrCode className="h-3.5 w-3.5" />
+                              {tr("Mobile QR")}
+                            </Button>
+                          )}
+                          {art && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() =>
+                                downloadFile(`/artifacts/${art.id}/pdf`, `${tkt.serial}_rev${tkt.revision}.pdf`)
+                              }
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                              {tr("A4 PDF")}
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </Section>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default function ManageBookingPage() {
+  return (
+    <Suspense fallback={<div className="p-6 text-sm text-muted-fg">Loading booking...</div>}>
+      <ManageBookingContent />
+    </Suspense>
+  );
+}

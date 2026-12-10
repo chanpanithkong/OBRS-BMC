@@ -1,0 +1,53 @@
+from functools import lru_cache
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    APP_NAME: str = "ICT BMC Online Bus Reservation System (OBRS)"
+    APP_VERSION: str = "1.0.0"
+    API_V1_STR: str = "/api/v1"
+    ENVIRONMENT: str = "development"
+
+    DATABASE_URL: str = "postgresql+asyncpg://obrs:obrs_secret@localhost:5432/obrs"
+    SYNC_DATABASE_URL: str = ""
+
+    JWT_SECRET_KEY: str = "obrs-ict-bmc-jwt-signing-secret-2026-change-in-prod"
+    JWT_ALGORITHM: str = "HS256"
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
+    REFRESH_TOKEN_EXPIRE_DAYS: int = 14
+    TICKET_KEY_ID: str = "obrs-ticket-hmac-v1-2026"
+    TICKET_SIGNING_SECRET: str = "obrs-ticket-opaque-credential-secret-2026"
+
+    PSP_MERCHANT: str = "MERCHANT_ICT_BMC_KH"
+    WEBHOOK_KEY: str = "obrs-psp-webhook-hmac-secret-2026"
+
+    DEFAULT_TIMEZONE: str = "Asia/Phnom_Penh"
+    DEFAULT_LOCALE: str = "en"
+    CURRENCIES: str = "USD,KHR"
+    DEFAULT_EXCHANGE_RATE_KHR: int = 4000
+    HOLD_TTL_SECONDS: int = 600
+
+    MAX_LOGIN_ATTEMPTS: int = 5
+    LOCKOUT_MINUTES: int = 15
+
+    MINIO_ENDPOINT: str = "http://minio:9000"
+    MINIO_PUBLIC_ENDPOINT: str = "http://localhost:9000"
+    MINIO_ACCESS_KEY: str = "minioadmin"
+    MINIO_SECRET_KEY: str = "minioadmin123"
+    MINIO_BUCKET: str = "obrs-private-artifacts"
+    MINIO_REGION: str = "us-east-1"
+    LOCAL_STORAGE_DIR: str = "/tmp/obrs_storage"
+    PG_BACKUP_DIR: str = "/backups"
+
+    CORS_ORIGINS: str = "http://localhost:3000,http://localhost:8080,http://127.0.0.1:3000"
+    AUTO_SEED: bool = True
+
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+
+
+settings = get_settings()

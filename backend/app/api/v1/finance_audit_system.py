@@ -1,0 +1,1058 @@
+"""M14 Finance/Shifts/Journal, M15 Audit/Reports/Messages/Imports, Dashboard, Settings RBAC, Attachments & System Health."""
+
+from datetime import datetime, timedelta
+from decimal import Decimal
+import gzip
+import json
+from pathlib import Path
+from typing import Any
+import uuid
+
+from fastapi import APIRouter, Body, Depends, File, Form, Header, Query, Request, UploadFile
+from fastapi.responses import Response
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import settings
+from app.core.database import Base, get_db
+from app.core.deps import PrincipalContext, get_current_principal, require_permission, verify_station_scope
+from app.core.exceptions import conflict, forbidden, not_found, unprocessable
+from app.core.rbac import ACTION_FLAGS, DEFAULT_RBAC_MATRIX, MODULES, ROLE_DEFINITIONS
+from app.core.security import sha256_hex, utc_now
+from app.models import (
+    Account,
+    Attachment,
+    AuditEvent,
+    Booking,
+    BookingItem,
+    CashMovement,
+    Closing,
+    DocumentSequence,
+    Hold,
+    ImportBatch,
+    Incident,
+    JournalExport,
+    LegInventory,
+    Message,
+    Notification,
+    Operator,
+    Preference,
+    ReconciliationCase,
+    Refund,
+    ReportRun,
+    RolePermission,
+    Route,
+    Settlement,
+    Shift,
+    Staff,
+    Station,
+    StopCall,
+    Ticket,
+    Trip,
+    Vehicle,
+)
+from app.services.common import (
+    assert_row_version,
+    check_idempotency,
+    next_document_number,
+    post_balanced_journal,
+    record_audit_event,
+    save_idempotency,
+    serialize_model,
+    transition_doc_status,
+)
+from app.services.report_service import REPORT_CATALOG, execute_report, export_report_pdf, export_report_xlsx
+from app.services.storage_service import (
+    check_minio_health,
+    generate_presigned_s3_url,
+    get_private_object,
+    put_private_object,
+    validate_upload_file,
+)
+
+router = APIRouter()
+
+
+# --- M14: Cash Shifts, Movements, Closings & Journal Exports ---
+@router.post("/shifts/open")
+async def open_cash_shift(
+    payload: dict[str, Any] = Body(...),
+    ctx: PrincipalContext = Depends(require_permission("fin.shifts:M")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """API-FIN-006 (FR-005, FR-112, FR-113): Prevent overlapping open shifts per cashier/till/currency."""
+    station_id = uuid.UUID(str(payload["station_id"]))
+    verify_station_scope(ctx, station_id)
+
+    cashier_id = uuid.UUID(str(payload.get("cashier_id") or (ctx.staff.id if ctx.staff else "")))
+    till_code = str(payload.get("till_code") or "TILL-01").strip().upper()
+    currency = str(payload.get("currency") or "USD").strip().upper()
+    opening_float = Decimal(str(payload.get("opening_float") or "0.00")).quantize(Decimal("0.01"))
+    if opening_float < Decimal("0"):
+        raise unprocessable("NEGATIVE_FLOAT", "Opening float cannot be negative")
+
+    # FR-112 / AC-112 & FR-113 / AC-113: Allow separate currencies per drawer, block overlapping open shift in same currency!
+    overlap = (
+        await db.execute(
+            select(Shift).where(
+                Shift.tenant_id == ctx.tenant_id,
+                Shift.station_id == station_id,
+                Shift.till_code == till_code,
+                Shift.currency == currency,
+                Shift.status == "open",
+            )
+        )
+    ).scalar_one_or_none()
+    if overlap:
+        raise conflict(
+            "SHIFT_ALREADY_OPEN",
+            f"An open {currency} shift already exists on till {till_code} (FR-112)",
+        )
+
+    doc_no = await next_document_number(db, ctx.tenant_id, "SHF")
+    sh = Shift(
+        tenant_id=ctx.tenant_id,
+        created_by=ctx.actor_ref,
+        doc_number=doc_no,
+        status="open",
+        station_id=station_id,
+        cashier_id=cashier_id,
+        opening_float=opening_float,
+        currency=currency,
+        till_code=till_code,
+    )
+    db.add(sh)
+    await record_audit_event(db, ctx.tenant_id, ctx.actor_ref, "SHIFT_OPENED", f"shift:{sh.id}")
+    await db.commit()
+    return serialize_model(sh)
+
+
+@router.post("/shifts/{id}/close")
+async def close_cash_shift(
+    id: uuid.UUID,
+    payload: dict[str, Any] = Body(...),
+    ctx: PrincipalContext = Depends(require_permission("fin.shifts:M")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """API-FIN-005 (FR-113, FR-116, FR-117, WF-11): Freeze shift, compute expected vs counted variance, flag nonzero variance."""
+    sh = (
+        await db.execute(select(Shift).where(Shift.id == id, Shift.tenant_id == ctx.tenant_id).with_for_update())
+    ).scalar_one_or_none()
+    if not sh:
+        raise not_found("SHIFT_NOT_FOUND", "Shift not found")
+    verify_station_scope(ctx, sh.station_id)
+    assert_row_version(sh, payload.get("row_version"))
+
+    movs = (await db.execute(select(CashMovement).where(CashMovement.shift_id == sh.id))).scalars().all()
+    signed_sum = Decimal("0.0000")
+    for m in movs:
+        if m.movement_type in ("PAYOUT",):
+            signed_sum -= abs(m.amount)
+        else:
+            signed_sum += m.amount
+    expected = (sh.opening_float + signed_sum).quantize(Decimal("0.01"))
+    counted = Decimal(str(payload.get("counted", expected))).quantize(Decimal("0.01"))
+    # FR-116 / AC-116: variance = counted - expected ($34 - $35 = -$1.00)
+    variance = (counted - expected).quantize(Decimal("0.01"))
+
+    cls = Closing(
+        tenant_id=ctx.tenant_id,
+        created_by=ctx.actor_ref,
+        shift_id=sh.id,
+        counted=counted,
+        expected=expected,
+        variance=variance,
+        variance_flagged=(variance != Decimal("0.00")),
+    )
+    db.add(cls)
+    if variance != Decimal("0.00"):
+        # FR-117 / AC-117: Nonzero variance stays 'counted' & flagged until independent supervisor disposition!
+        if sh.status == "open":
+            transition_doc_status(sh, "counted")
+    else:
+        if sh.status == "open":
+            transition_doc_status(sh, "counted")
+        transition_doc_status(sh, "closed")
+
+    await db.commit()
+    return {
+        **serialize_model(sh),
+        "closing": serialize_model(cls),
+    }
+
+
+@router.post("/cash-movements/{id}/reverse")
+async def reverse_cash_movement(
+    id: uuid.UUID,
+    payload: dict[str, Any] = Body(...),
+    ctx: PrincipalContext = Depends(require_permission("fin.cash_movements:M")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """API-FIN-010 (FR-114, FR-115, AC-115): Immutable cash movements corrected strictly via linked opposite reversal."""
+    orig = (
+        await db.execute(
+            select(CashMovement).where(CashMovement.id == id, CashMovement.tenant_id == ctx.tenant_id)
+        )
+    ).scalar_one_or_none()
+    if not orig:
+        raise not_found("CASH_MOVEMENT_NOT_FOUND", "Cash movement not found")
+    sh = (await db.execute(select(Shift).where(Shift.id == orig.shift_id))).scalar_one()
+    if sh.status != "open":
+        raise conflict("INVALID_STATE", "Cannot post reversal to a non-open shift")
+    already = (
+        await db.execute(select(CashMovement).where(CashMovement.reversal_of == orig.id))
+    ).scalar_one_or_none()
+    if already:
+        raise conflict("ALREADY_REVERSED", "Cash movement has already been reversed")
+
+    signed_orig = -abs(orig.amount) if orig.movement_type == "PAYOUT" else orig.amount
+    rev = CashMovement(
+        tenant_id=ctx.tenant_id,
+        created_by=ctx.actor_ref,
+        shift_id=orig.shift_id,
+        booking_id=orig.booking_id,
+        amount=-signed_orig,
+        movement_type="REVERSAL",
+        reversal_of=orig.id,
+    )
+    db.add(rev)
+    await record_audit_event(
+        db,
+        ctx.tenant_id,
+        ctx.actor_ref,
+        "CASH_MOVEMENT_REVERSED",
+        f"cash_movement:{orig.id}",
+        str(payload.get("reason") or "Reversal"),
+    )
+    await db.commit()
+    return serialize_model(rev)
+
+
+@router.post("/closings/{id}/review")
+async def review_closing_variance(
+    id: uuid.UUID,
+    payload: dict[str, Any] = Body(...),
+    ctx: PrincipalContext = Depends(require_permission("fin.closings:M", require_mfa=True)),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """API-FIN-015 (FR-117, AC-117, SEC-05): Independent supervisor disposition of nonzero cash drawer variance."""
+    cls = (
+        await db.execute(select(Closing).where(Closing.id == id, Closing.tenant_id == ctx.tenant_id))
+    ).scalar_one_or_none()
+    if not cls:
+        raise not_found("CLOSING_NOT_FOUND", "Closing record not found")
+    assert_row_version(cls, payload.get("row_version"))
+    sh = (await db.execute(select(Shift).where(Shift.id == cls.shift_id).with_for_update())).scalar_one()
+
+    # SEC-05: Reviewer cannot be the cashier who ran the shift!
+    if ctx.staff and sh.cashier_id == ctx.staff.id:
+        raise forbidden(
+            "SEPARATION_OF_DUTIES_VIOLATION",
+            "Cashier cannot self-approve a nonzero shift variance (SEC-05)",
+        )
+    reason = str(payload.get("reason") or payload.get("disposition_note") or "").strip()
+    if not reason:
+        raise unprocessable("REASON_REQUIRED", "Supervisor disposition reason is required")
+
+    cls.reviewed_by = ctx.staff.id if ctx.staff else None
+    cls.disposition_note = reason
+    cls.variance_flagged = False
+    cls.row_version += 1
+    if sh.status in ("open", "counted"):
+        if sh.status == "open":
+            transition_doc_status(sh, "counted")
+        transition_doc_status(sh, "closed")
+    await record_audit_event(
+        db, ctx.tenant_id, ctx.actor_ref, "CLOSING_VARIANCE_REVIEWED", f"closing:{cls.id}", reason
+    )
+    await db.commit()
+    return serialize_model(cls)
+
+
+@router.post("/journal-exports/{id}/export")
+async def export_journal_batch(
+    id: uuid.UUID,
+    payload: dict[str, Any] = Body(default={}),
+    ctx: PrincipalContext = Depends(require_permission("fin.journal_exports:M")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """API-FIN-019 (FR-118, FR-119, AC-118, AC-119): Replay-safe balanced double-entry journal export."""
+    # Ensure every settlement has balanced postings using stable event_ref (reusing event references on replay!)
+    stls = (await db.execute(select(Settlement).where(Settlement.tenant_id == ctx.tenant_id))).scalars().all()
+    for s in stls:
+        existing_ref = (
+            await db.execute(
+                select(JournalExport).where(
+                    JournalExport.tenant_id == ctx.tenant_id,
+                    JournalExport.settlement_id == s.id,
+                )
+            )
+        ).scalars().first()
+        if not existing_ref:
+            await post_balanced_journal(
+                db,
+                ctx.tenant_id,
+                ctx.actor_ref,
+                event_ref=f"settlement:{s.id}",
+                currency=s.currency,
+                lines=[
+                    ("100", s.amount, Decimal("0.0000"), "Cash or PSP clearing"),
+                    ("230", Decimal("0.0000"), s.amount, "Passenger advances"),
+                ],
+                settlement_id=s.id,
+            )
+
+    rows = (
+        await db.execute(
+            select(JournalExport)
+            .where(JournalExport.tenant_id == ctx.tenant_id)
+            .order_by(JournalExport.created_at.asc())
+        )
+    ).scalars().all()
+    await db.commit()
+
+    by_curr: dict[str, dict[str, Decimal]] = {}
+    for r in rows:
+        g = by_curr.setdefault(r.currency, {"debit": Decimal("0.00"), "credit": Decimal("0.00")})
+        g["debit"] += r.debit
+        g["credit"] += r.credit
+
+    return {
+        "requested_id": str(id),
+        "entry_count": len(rows),
+        "event_refs": sorted({r.event_ref for r in rows}),
+        "totals_by_currency": {
+            c: {
+                "debit": str(v["debit"].quantize(Decimal("0.01"))),
+                "credit": str(v["credit"].quantize(Decimal("0.01"))),
+                "balanced": v["debit"] == v["credit"],
+            }
+            for c, v in by_curr.items()
+        },
+        "items": [serialize_model(r) for r in rows],
+    }
+
+
+# --- M15: Report Runs, Messages & Imports ---
+@router.post("/report-runs/{id}/run")
+async def run_report_action(
+    id: uuid.UUID,
+    payload: dict[str, Any] = Body(default={}),
+    ctx: PrincipalContext = Depends(require_permission("aud.report_runs:M")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """API-AUD-007 (FR-122, FR-123, FR-128): Execute report run at recorded cutoff and snapshot totals."""
+    rr = (
+        await db.execute(select(ReportRun).where(ReportRun.id == id, ReportRun.tenant_id == ctx.tenant_id))
+    ).scalar_one_or_none()
+    if not rr:
+        raise not_found("REPORT_RUN_NOT_FOUND", "Report run not found")
+    res = await execute_report(db, ctx, rr.report_code, rr.filters, rr.cutoff_at)
+    xlsx_bytes = export_report_xlsx(res)
+    obj_key = f"tenants/{ctx.tenant_id}/reports/{rr.id}_{rr.report_code}.xlsx"
+    await put_private_object(
+        obj_key, xlsx_bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+    rr.export_object_key = obj_key
+    rr.result_snapshot = res
+    rr.row_version += 1
+    await db.commit()
+    return {**serialize_model(rr), "report": res}
+
+
+@router.post("/messages/{id}/dispatch")
+async def dispatch_message_action(
+    id: uuid.UUID,
+    payload: dict[str, Any] = Body(default={}),
+    ctx: PrincipalContext = Depends(require_permission("aud.messages:M")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """API-AUD-011 (FR-058, FR-059, FR-124, FR-125): Evaluate current consent at dispatch & suppress duplicate sends."""
+    msg = (
+        await db.execute(select(Message).where(Message.id == id, Message.tenant_id == ctx.tenant_id).with_for_update())
+    ).scalar_one_or_none()
+    if not msg:
+        raise not_found("MESSAGE_NOT_FOUND", "Message not found")
+
+    # FR-125 / AC-125: Suppress repeated dispatch of an already acknowledged/sent occurrence
+    if msg.delivery_state == "sent":
+        return {**serialize_model(msg), "suppressed_duplicate": True}
+
+    # FR-058 & FR-059 / AC-059: Evaluate current promotional vs service preference at dispatch time!
+    if msg.purpose_code.upper() == "PROMOTIONAL":
+        account_id = payload.get("account_id")
+        if not account_id and msg.booking_id:
+            bkg = (await db.execute(select(Booking).where(Booking.id == msg.booking_id))).scalar_one_or_none()
+            account_id = bkg.account_id if bkg else None
+        if account_id:
+            pref = (
+                await db.execute(
+                    select(Preference).where(
+                        Preference.account_id == uuid.UUID(str(account_id)),
+                        Preference.purpose == "promotional",
+                        Preference.channel == msg.channel,
+                    )
+                )
+            ).scalars().first()
+            if pref and not pref.allowed:
+                msg.delivery_state = "suppressed"
+                msg.row_version += 1
+                await db.commit()
+                return {**serialize_model(msg), "suppressed_by_consent": True}
+
+    msg.delivery_state = "sent"
+    msg.row_version += 1
+    await db.commit()
+    return {**serialize_model(msg), "suppressed_duplicate": False}
+
+
+@router.post("/imports/{id}/validate")
+async def validate_import_batch(
+    id: uuid.UUID,
+    payload: dict[str, Any] = Body(default={}),
+    ctx: PrincipalContext = Depends(require_permission("aud.imports:M")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """API-AUD-016 (FR-126, AC-126, SEC-29): Quarantine validation of timetable/route/fleet import rows."""
+    imp = (
+        await db.execute(select(ImportBatch).where(ImportBatch.id == id, ImportBatch.tenant_id == ctx.tenant_id))
+    ).scalar_one_or_none()
+    if not imp:
+        raise not_found("IMPORT_NOT_FOUND", "Import batch not found")
+    assert_row_version(imp, payload.get("row_version"))
+
+    rows = imp.source_rows if isinstance(imp.source_rows, list) else []
+    if len(rows) > 5000:
+        raise unprocessable("IMPORT_ROW_LIMIT_EXCEEDED", "Batch exceeds 5,000 row quarantine limit (SEC-29)")
+
+    stations = {
+        s.code.upper(): s
+        for s in (
+            await db.execute(select(Station).where(Station.tenant_id == ctx.tenant_id, Station.retired.is_(False)))
+        ).scalars().all()
+    }
+    errors_report: list[dict[str, Any]] = []
+    for idx, r in enumerate(rows):
+        rcode = str(r.get("route_code") or "").strip()
+        stops = r.get("stops") or []
+        if not rcode:
+            errors_report.append({"row": idx + 1, "error": "Missing route_code"})
+        for st_code in stops:
+            if str(st_code).strip().upper() not in stations:
+                errors_report.append({"row": idx + 1, "error": f"Unknown or retired station '{st_code}'"})
+
+    imp.row_count = len(rows)
+    imp.errors = len(errors_report)
+    imp.validation_report = errors_report
+    if errors_report:
+        if imp.status in ("staged", "validated"):
+            transition_doc_status(imp, "rejected")
+    else:
+        if imp.status == "staged":
+            transition_doc_status(imp, "validated")
+    await db.commit()
+    return serialize_model(imp)
+
+
+@router.post("/imports/{id}/commit")
+async def commit_import_batch(
+    id: uuid.UUID,
+    payload: dict[str, Any] = Body(default={}),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    ctx: PrincipalContext = Depends(require_permission("aud.imports:M")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """API-AUD-017 (FR-126, FR-127, AC-126, AC-127): Commit validated import using stable source keys without duplicates."""
+    op_key = idempotency_key or payload.get("operation_key")
+    cached = await check_idempotency(db, ctx.tenant_id, f"import_commit:{id}", op_key, payload)
+    if cached:
+        return cached
+
+    imp = (
+        await db.execute(
+            select(ImportBatch).where(ImportBatch.id == id, ImportBatch.tenant_id == ctx.tenant_id).with_for_update()
+        )
+    ).scalar_one_or_none()
+    if not imp:
+        raise not_found("IMPORT_NOT_FOUND", "Import batch not found")
+    if imp.status == "committed":
+        return serialize_model(imp)
+    if imp.status != "validated" or imp.errors > 0:
+        raise conflict("INVALID_STATE", "Import batch must pass validation with zero errors before commit (FR-126)")
+
+    stations = {
+        s.code.upper(): s
+        for s in (await db.execute(select(Station).where(Station.tenant_id == ctx.tenant_id))).scalars().all()
+    }
+    rows = imp.source_rows if isinstance(imp.source_rows, list) else []
+    created_routes = 0
+    skipped_existing = 0
+
+    for r in rows:
+        rcode = str(r["route_code"]).strip().upper()
+        rev = int(r.get("revision", 1))
+        # FR-127 / AC-127: Stable operator-scoped source keys prevent duplicate routes on replay!
+        existing_rt = (
+            await db.execute(
+                select(Route).where(
+                    Route.tenant_id == ctx.tenant_id,
+                    Route.route_code == rcode,
+                    Route.revision == rev,
+                )
+            )
+        ).scalar_one_or_none()
+        if existing_rt:
+            skipped_existing += 1
+            continue
+        rt = Route(
+            tenant_id=ctx.tenant_id,
+            created_by=ctx.actor_ref,
+            operator_id=ctx.tenant_id,
+            route_code=rcode,
+            display_name=str(r.get("display_name") or rcode),
+            revision=rev,
+            active=True,
+        )
+        db.add(rt)
+        await db.flush()
+        stops = r.get("stops") or []
+        for ord_idx, st_code in enumerate(stops, start=1):
+            st = stations[str(st_code).strip().upper()]
+            db.add(
+                StopCall(
+                    tenant_id=ctx.tenant_id,
+                    created_by=ctx.actor_ref,
+                    route_id=rt.id,
+                    station_id=st.id,
+                    ordinal=ord_idx,
+                    pickup=(ord_idx < len(stops)),
+                    dropoff=(ord_idx > 1),
+                )
+            )
+        created_routes += 1
+
+    transition_doc_status(imp, "committed")
+    res = {**serialize_model(imp), "created_routes": created_routes, "skipped_existing": skipped_existing}
+    await save_idempotency(db, ctx.tenant_id, ctx.actor_ref, f"import_commit:{id}", op_key, payload, 200, res)
+    await db.commit()
+    return res
+
+
+# --- Executive Dashboard, Unified Reports, Settings RBAC, Attachments, Notifications & Health ---
+@router.get("/dashboard/summary")
+async def get_dashboard_summary(
+    ctx: PrincipalContext = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Executive Dashboard KPIs, dual-series revenue vs refunds chart, channel mix, departure load & recent sales."""
+    tid = ctx.tenant_id
+    op = (await db.execute(select(Operator).where(Operator.id == tid))).scalar_one()
+    bkgs = (await db.execute(select(Booking).where(Booking.tenant_id == tid))).scalars().all()
+    confirmed = [b for b in bkgs if b.status in ("confirmed", "completed")]
+    gross_rev = sum((b.total for b in confirmed if b.currency == "USD"), Decimal("0.00"))
+    refunds = (
+        await db.execute(
+            select(Refund).where(Refund.tenant_id == tid, Refund.status.in_(["approved", "submitted", "paid"]))
+        )
+    ).scalars().all()
+    refund_sum = sum((r.amount for r in refunds if r.currency == "USD"), Decimal("0.00"))
+
+    trips = (
+        await db.execute(select(Trip).where(Trip.tenant_id == tid).order_by(Trip.scheduled_start.asc()))
+    ).scalars().all()
+    active_holds = (
+        await db.execute(select(Hold).where(Hold.tenant_id == tid, Hold.status == "active"))
+    ).scalars().all()
+    open_cases = (
+        await db.execute(
+            select(ReconciliationCase).where(
+                ReconciliationCase.tenant_id == tid, ReconciliationCase.status != "resolved"
+            )
+        )
+    ).scalars().all()
+    open_shifts = (
+        await db.execute(select(Shift).where(Shift.tenant_id == tid, Shift.status == "open"))
+    ).scalars().all()
+    tickets = (await db.execute(select(Ticket).where(Ticket.tenant_id == tid))).scalars().all()
+
+    # Channel mix
+    by_channel: dict[str, Decimal] = {}
+    for b in confirmed:
+        by_channel[b.channel] = by_channel.get(b.channel, Decimal("0.00")) + b.total
+
+    # 7-day trend series
+    today = utc_now().date()
+    series = []
+    for offset in range(-5, 2):
+        d = today + timedelta(days=offset)
+        day_rev = sum((b.total for b in confirmed if b.origin_service_date == d), Decimal("0.00"))
+        day_rfd = sum((r.amount for r in refunds if r.created_at.date() == d), Decimal("0.00"))
+        series.append(
+            {
+                "date": d.isoformat(),
+                "label": d.strftime("%b %d"),
+                "revenue": float(day_rev.quantize(Decimal("0.01"))),
+                "refunds": float(day_rfd.quantize(Decimal("0.01"))),
+            }
+        )
+
+    # Upcoming departures load
+    trip_cards = []
+    for tr in trips[:8]:
+        cells = (await db.execute(select(LegInventory).where(LegInventory.trip_id == tr.id))).scalars().all()
+        sold_c = sum(1 for c in cells if c.state_code == "sold")
+        sellable_c = sum(1 for c in cells if c.state_code != "blocked")
+        load_pct = float((Decimal(sold_c) * Decimal(100) / Decimal(sellable_c)).quantize(Decimal("0.1"))) if sellable_c else 0.0
+        trip_cards.append(
+            {
+                "id": str(tr.id),
+                "service_code": tr.service_code,
+                "service_date": tr.service_date.isoformat(),
+                "status": tr.status,
+                "occupied_legs": sold_c,
+                "sellable_legs": sellable_c,
+                "load_percent": load_pct,
+            }
+        )
+
+    recent_bkgs = sorted(bkgs, key=lambda x: x.created_at, reverse=True)[:8]
+    return {
+        "operator": serialize_model(op),
+        "cutoff_at": utc_now().isoformat(),
+        "lag_seconds": 0,
+        "kpis": {
+            "gross_revenue_usd": str(gross_rev.quantize(Decimal("0.01"))),
+            "gross_revenue_khr": str((gross_rev * op.exchange_rate_khr).quantize(Decimal("1"))),
+            "refunds_usd": str(refund_sum.quantize(Decimal("0.01"))),
+            "confirmed_bookings": len(confirmed),
+            "issued_tickets": sum(1 for t in tickets if t.status in ("issued", "boarded")),
+            "boarded_tickets": sum(1 for t in tickets if t.status == "boarded"),
+            "published_trips": sum(1 for t in trips if t.status == "published"),
+            "active_holds": len(active_holds),
+            "open_reconciliation_cases": len(open_cases),
+            "open_cash_shifts": len(open_shifts),
+        },
+        "series": series,
+        "channel_mix": [
+            {"channel": k.upper(), "amount": float(v.quantize(Decimal("0.01")))} for k, v in by_channel.items()
+        ],
+        "departures": trip_cards,
+        "recent_bookings": [serialize_model(b) for b in recent_bkgs],
+    }
+
+
+@router.get("/reports/catalog")
+async def get_reports_catalog(
+    ctx: PrincipalContext = Depends(get_current_principal),
+) -> dict[str, Any]:
+    return {"items": REPORT_CATALOG}
+
+
+@router.post("/reports/execute")
+async def execute_report_direct(
+    payload: dict[str, Any] = Body(...),
+    ctx: PrincipalContext = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    code = str(payload.get("report_code") or "RPT-01")
+    cutoff = datetime.fromisoformat(payload["cutoff_at"].replace("Z", "+00:00")) if payload.get("cutoff_at") else None
+    res = await execute_report(db, ctx, code, payload.get("filters") or {}, cutoff)
+    if ctx.staff:
+        rr = ReportRun(
+            tenant_id=ctx.tenant_id,
+            created_by=ctx.actor_ref,
+            requested_by=ctx.staff.id,
+            report_code=code,
+            filters=payload.get("filters") or {},
+            cutoff_at=cutoff or utc_now(),
+            result_snapshot=res,
+        )
+        db.add(rr)
+        await db.commit()
+    return res
+
+
+@router.get("/reports/export/{report_code}")
+async def export_report_file(
+    report_code: str,
+    format: str = Query(default="xlsx", pattern="^(xlsx|pdf)$"),
+    date_from: str | None = Query(default=None),
+    date_to: str | None = Query(default=None),
+    station_id: str | None = Query(default=None),
+    cutoff_at: str | None = Query(default=None),
+    ctx: PrincipalContext = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    flt = {k: v for k, v in {"date_from": date_from, "date_to": date_to, "station_id": station_id}.items() if v}
+    cutoff = datetime.fromisoformat(cutoff_at.replace("Z", "+00:00")) if cutoff_at else None
+    res = await execute_report(db, ctx, report_code, flt, cutoff)
+    if format == "pdf":
+        data = export_report_pdf(res)
+        return Response(
+            content=data,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="{report_code}.pdf"'},
+        )
+    data = export_report_xlsx(res)
+    return Response(
+        content=data,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{report_code}.xlsx"'},
+    )
+
+
+@router.get("/reports/journal")
+async def get_double_entry_journal_trial_balance(
+    ctx: PrincipalContext = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Double-Entry Journal Ledger & Live Trial Balance Equality Check (Appendix F, FR-118)."""
+    rows = (
+        await db.execute(
+            select(JournalExport)
+            .where(JournalExport.tenant_id == ctx.tenant_id)
+            .order_by(JournalExport.created_at.desc())
+        )
+    ).scalars().all()
+    total_dr = sum((r.debit for r in rows if r.currency == "USD"), Decimal("0.00"))
+    total_cr = sum((r.credit for r in rows if r.currency == "USD"), Decimal("0.00"))
+    by_acct: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        g = by_acct.setdefault(
+            r.account_code,
+            {"account_code": r.account_code, "account_name": r.account_name or r.account_code, "debit": Decimal("0"), "credit": Decimal("0")},
+        )
+        g["debit"] += r.debit
+        g["credit"] += r.credit
+
+    return {
+        "balanced": total_dr == total_cr,
+        "total_debit_usd": str(total_dr.quantize(Decimal("0.01"))),
+        "total_credit_usd": str(total_cr.quantize(Decimal("0.01"))),
+        "trial_balance": [
+            {
+                "account_code": k,
+                "account_name": v["account_name"],
+                "debit": str(v["debit"].quantize(Decimal("0.01"))),
+                "credit": str(v["credit"].quantize(Decimal("0.01"))),
+                "net": str((v["debit"] - v["credit"]).quantize(Decimal("0.01"))),
+            }
+            for k, v in sorted(by_acct.items())
+        ],
+        "entries": [serialize_model(r) for r in rows],
+    }
+
+
+# --- Settings & 3-View RBAC Matrix Endpoints ---
+@router.get("/settings/rbac")
+async def get_rbac_matrix_config(
+    ctx: PrincipalContext = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    matrix = {
+        r["code"]: {
+            m["code"]: dict(DEFAULT_RBAC_MATRIX.get(r["code"], {}).get(m["code"], {f: False for f in ACTION_FLAGS}))
+            for m in MODULES
+        }
+        for r in ROLE_DEFINITIONS
+    }
+    rows = (
+        await db.execute(select(RolePermission).where(RolePermission.tenant_id == ctx.tenant_id))
+    ).scalars().all()
+    for row in rows:
+        if row.role_code in matrix and row.module_code in matrix[row.role_code] and isinstance(row.flags_json, dict):
+            matrix[row.role_code][row.module_code].update({k: bool(v) for k, v in row.flags_json.items()})
+
+    staff_counts_rows = (
+        await db.execute(
+            select(Staff.role_code, func.count(Staff.id))
+            .where(Staff.tenant_id == ctx.tenant_id)
+            .group_by(Staff.role_code)
+        )
+    ).all()
+    staff_counts = {r: int(c) for r, c in staff_counts_rows}
+
+    return {
+        "roles": [{**r, "staff_count": staff_counts.get(r["code"], 0)} for r in ROLE_DEFINITIONS],
+        "modules": MODULES,
+        "flags": list(ACTION_FLAGS),
+        "matrix": matrix,
+    }
+
+
+@router.put("/settings/rbac/{role_code}")
+async def update_role_rbac_permissions(
+    role_code: str,
+    payload: dict[str, Any] = Body(...),
+    ctx: PrincipalContext = Depends(require_permission("IAM", "manage")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    rcode = role_code.strip().upper()
+    mod_permissions: dict[str, dict[str, bool]] = payload.get("permissions") or {}
+    for mod_code, flags in mod_permissions.items():
+        clean_flags = {f: bool(flags.get(f, False)) for f in ACTION_FLAGS}
+        existing = (
+            await db.execute(
+                select(RolePermission).where(
+                    RolePermission.tenant_id == ctx.tenant_id,
+                    RolePermission.role_code == rcode,
+                    RolePermission.module_code == mod_code,
+                )
+            )
+        ).scalar_one_or_none()
+        if existing:
+            existing.flags_json = clean_flags
+            existing.row_version += 1
+        else:
+            db.add(
+                RolePermission(
+                    tenant_id=ctx.tenant_id,
+                    created_by=ctx.actor_ref,
+                    role_code=rcode,
+                    module_code=mod_code,
+                    flags_json=clean_flags,
+                )
+            )
+    await record_audit_event(
+        db, ctx.tenant_id, ctx.actor_ref, "RBAC_MATRIX_UPDATED", f"role:{rcode}", "Updated module permissions"
+    )
+    await db.commit()
+    return {"status": "updated", "role_code": rcode}
+
+
+@router.patch("/settings/profile")
+async def update_operator_profile_settings(
+    payload: dict[str, Any] = Body(...),
+    ctx: PrincipalContext = Depends(require_permission("IAM", "update")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    op = (await db.execute(select(Operator).where(Operator.id == ctx.tenant_id))).scalar_one()
+    for field in (
+        "display_name",
+        "display_name_km",
+        "default_zone",
+        "sales_enabled",
+        "base_currency",
+        "secondary_currency",
+        "phone",
+        "email",
+        "address",
+        "hold_ttl_seconds",
+    ):
+        if field in payload and payload[field] is not None:
+            setattr(op, field, payload[field])
+    if "exchange_rate_khr" in payload and payload["exchange_rate_khr"] is not None:
+        op.exchange_rate_khr = Decimal(str(payload["exchange_rate_khr"]))
+    if "tax_rate_pct" in payload and payload["tax_rate_pct"] is not None:
+        op.tax_rate_pct = Decimal(str(payload["tax_rate_pct"]))
+    op.row_version += 1
+    await record_audit_event(db, ctx.tenant_id, ctx.actor_ref, "OPERATOR_PROFILE_UPDATED", f"operator:{op.id}")
+    await db.commit()
+    return serialize_model(op)
+
+
+# --- Attachments (Magic-Byte Validation & 15-min SigV4 Presigned URLs) ---
+@router.post("/attachments", status_code=201)
+async def upload_attachment(
+    file: UploadFile = File(...),
+    entity_type: str = Form(default="reconciliation_case"),
+    entity_id: str = Form(default="general"),
+    retention_hold: bool = Form(default=False),
+    ctx: PrincipalContext = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """SEC-19, SEC-20: Validate binary magic bytes (.jpg, .png, .webp, .pdf) & store privately."""
+    data = await file.read()
+    ext, content_type = validate_upload_file(file.filename or "upload.bin", data)
+    att_id = uuid.uuid4()
+    obj_key = f"tenants/{ctx.tenant_id}/attachments/{att_id}{ext}"
+    digest = await put_private_object(obj_key, data, content_type)
+    att = Attachment(
+        id=att_id,
+        tenant_id=ctx.tenant_id,
+        created_by=ctx.actor_ref,
+        entity_type=entity_type,
+        entity_id=entity_id,
+        filename=file.filename or f"file{ext}",
+        content_type=content_type,
+        size_bytes=len(data),
+        object_key=obj_key,
+        sha256_digest=digest,
+        retention_hold=retention_hold,
+    )
+    db.add(att)
+    await db.commit()
+    return serialize_model(att)
+
+
+@router.get("/attachments/{id}/presigned")
+async def get_attachment_presigned_url(
+    id: uuid.UUID,
+    ctx: PrincipalContext = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """SEC-19: Return 15-minute (900s) AWS SigV4 presigned URL."""
+    att = (
+        await db.execute(select(Attachment).where(Attachment.id == id, Attachment.tenant_id == ctx.tenant_id))
+    ).scalar_one_or_none()
+    if not att:
+        raise not_found("ATTACHMENT_NOT_FOUND", "Attachment not found")
+    url = generate_presigned_s3_url(att.object_key, expires_seconds=900)
+    return {
+        "attachment_id": str(att.id),
+        "filename": att.filename,
+        "presigned_url": url,
+        "expires_seconds": 900,
+    }
+
+
+@router.get("/attachments/{id}/download")
+async def download_attachment_direct(
+    id: uuid.UUID,
+    ctx: PrincipalContext = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    att = (
+        await db.execute(select(Attachment).where(Attachment.id == id, Attachment.tenant_id == ctx.tenant_id))
+    ).scalar_one_or_none()
+    if not att:
+        raise not_found("ATTACHMENT_NOT_FOUND", "Attachment not found")
+    data = await get_private_object(att.object_key)
+    if data is None:
+        raise not_found("OBJECT_MISSING", "Stored file payload not found")
+    return Response(
+        content=data,
+        media_type=att.content_type,
+        headers={"Content-Disposition": f'attachment; filename="{att.filename}"'},
+    )
+
+
+@router.delete("/attachments/{id}")
+async def delete_attachment(
+    id: uuid.UUID,
+    ctx: PrincipalContext = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """SEC-20: Retention hold prevents destruction of disputed payment/boarding evidence."""
+    att = (
+        await db.execute(select(Attachment).where(Attachment.id == id, Attachment.tenant_id == ctx.tenant_id))
+    ).scalar_one_or_none()
+    if not att:
+        raise not_found("ATTACHMENT_NOT_FOUND", "Attachment not found")
+    if att.retention_hold:
+        raise conflict("RETENTION_HOLD_ACTIVE", "Evidence under retention hold cannot be deleted (SEC-20)")
+    await db.delete(att)
+    await db.commit()
+    return {"deleted": True}
+
+
+# --- Header Notifications ---
+@router.get("/notifications")
+async def list_notifications(
+    ctx: PrincipalContext = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    rows = (
+        await db.execute(
+            select(Notification)
+            .where(Notification.tenant_id == ctx.tenant_id)
+            .order_by(Notification.created_at.desc())
+            .limit(25)
+        )
+    ).scalars().all()
+    unread = sum(1 for r in rows if not r.is_read)
+    return {"unread_count": unread, "items": [serialize_model(r) for r in rows]}
+
+
+@router.post("/notifications/mark-all-read")
+async def mark_all_notifications_read(
+    ctx: PrincipalContext = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    rows = (
+        await db.execute(
+            select(Notification).where(Notification.tenant_id == ctx.tenant_id, Notification.is_read.is_(False))
+        )
+    ).scalars().all()
+    for r in rows:
+        r.is_read = True
+    await db.commit()
+    return {"marked_read": len(rows)}
+
+
+# --- System Health & Tenant-Scoped Backup Export (NFR-37, SEC-30) ---
+@router.get("/system/health")
+async def get_system_health(
+    ctx: PrincipalContext = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    minio_info = await check_minio_health()
+    backup_dir = Path(settings.PG_BACKUP_DIR)
+    backups = sorted(backup_dir.glob("*.dump.gz")) if backup_dir.exists() else []
+    pg_backup_info = {
+        "status": "healthy" if backups else "standby",
+        "directory": str(backup_dir),
+        "archive_count": len(backups),
+        "latest_archive": backups[-1].name if backups else None,
+    }
+    seqs = (
+        await db.execute(select(DocumentSequence).where(DocumentSequence.tenant_id == ctx.tenant_id))
+    ).scalars().all()
+
+    counts = {}
+    for label, model in [
+        ("operators", Operator),
+        ("staff", Staff),
+        ("stations", Station),
+        ("routes", Route),
+        ("vehicles", Vehicle),
+        ("trips", Trip),
+        ("bookings", Booking),
+        ("tickets", Ticket),
+        ("shifts", Shift),
+        ("audit_events", AuditEvent),
+    ]:
+        cnt = (
+            await db.execute(select(func.count(model.id)).where(model.tenant_id == ctx.tenant_id))
+        ).scalar() or 0
+        counts[label] = int(cnt)
+
+    return {
+        "status": "healthy",
+        "version": settings.APP_VERSION,
+        "timestamp": utc_now().isoformat(),
+        "total_tables": len(Base.metadata.tables),
+        "row_counts": counts,
+        "sequences": [serialize_model(s) for s in seqs],
+        "integrations": {
+            "MINIO": minio_info,
+            "PG_BACKUP": pg_backup_info,
+            "PSP_WEBHOOK": {"status": "configured", "merchant": settings.PSP_MERCHANT},
+            "MESSAGING_OUTBOX": {"status": "healthy"},
+        },
+    }
+
+
+@router.get("/system/backup/export")
+async def export_tenant_backup(
+    ctx: PrincipalContext = Depends(require_permission("IAM", "manage", require_mfa=True)),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """SEC-30: Authorized tenant-isolated compressed JSON snapshot export."""
+    snapshot: dict[str, Any] = {
+        "exported_at": utc_now().isoformat(),
+        "tenant_id": str(ctx.tenant_id),
+        "exported_by": ctx.actor_ref,
+        "tables": {},
+    }
+    for model in (Operator, Station, Route, StopCall, Vehicle, Trip, Booking, Ticket, Shift):
+        rows = (await db.execute(select(model).where(model.tenant_id == ctx.tenant_id))).scalars().all()
+        snapshot["tables"][model.__tablename__] = [serialize_model(r) for r in rows]
+
+    gz_bytes = gzip.compress(json.dumps(snapshot, indent=2).encode("utf-8"))
+    ts = utc_now().strftime("%Y%m%d_%H%M%S")
+    return Response(
+        content=gz_bytes,
+        media_type="application/gzip",
+        headers={"Content-Disposition": f'attachment; filename="obrs_tenant_{ts}.json.gz"'},
+    )

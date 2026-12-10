@@ -1,0 +1,114 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg: 248 250 252;
+  --fg: 15 23 42;
+  --card: 255 255 255;
+  --card-hover: 241 245 249;
+  --muted: 241 245 249;
+  --muted-fg: 100 116 139;
+  --border: 226 232 240;
+
+  --primary: 37 99 235;
+  --primary-fg: 255 255 255;
+  --accent: 239 246 255;
+
+  --success: 5 150 105;
+  --success-soft: 236 253 245;
+  --warning: 217 119 6;
+  --warning-soft: 255 251 235;
+  --danger: 225 29 72;
+  --danger-soft: 255 241 242;
+  --info: 2 132 199;
+  --info-soft: 240 249 255;
+}
+
+.dark {
+  --bg: 9 14 26;
+  --fg: 241 245 249;
+  --card: 17 24 39;
+  --card-hover: 30 41 59;
+  --muted: 30 41 59;
+  --muted-fg: 148 163 184;
+  --border: 51 65 85;
+
+  --primary: 59 130 246;
+  --primary-fg: 255 255 255;
+  --accent: 30 58 138;
+
+  --success: 52 211 153;
+  --success-soft: 6 78 59;
+  --warning: 251 191 36;
+  --warning-soft: 120 53 15;
+  --danger: 251 113 133;
+  --danger-soft: 136 19 55;
+  --info: 56 189 248;
+  --info-soft: 12 74 110;
+}
+
+/* Accent color presets */
+[data-accent="emerald"] {
+  --primary: 5 150 105;
+  --accent: 209 250 229;
+}
+.dark[data-accent="emerald"] {
+  --primary: 16 185 129;
+  --accent: 6 78 59;
+}
+[data-accent="violet"] {
+  --primary: 124 58 237;
+  --accent: 237 233 254;
+}
+.dark[data-accent="violet"] {
+  --primary: 167 139 250;
+  --accent: 76 29 149;
+}
+[data-accent="cyan"] {
+  --primary: 8 145 178;
+  --accent: 207 250 254;
+}
+.dark[data-accent="cyan"] {
+  --primary: 34 211 238;
+  --accent: 22 78 99;
+}
+[data-accent="amber"] {
+  --primary: 217 119 6;
+  --accent: 254 243 199;
+}
+.dark[data-accent="amber"] {
+  --primary: 245 158 11;
+  --accent: 120 53 15;
+}
+
+/* Accessible font scaling (AC-NFR-24) */
+html[data-text-size="sm"] {
+  font-size: 14px;
+}
+html[data-text-size="md"] {
+  font-size: 16px;
+}
+html[data-text-size="lg"] {
+  font-size: 17.5px;
+}
+html[data-text-size="xl"] {
+  font-size: 19px;
+}
+
+body {
+  background-color: rgb(var(--bg));
+  color: rgb(var(--fg));
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  -webkit-font-smoothing: antialiased;
+}
+
+.khmer-safe {
+  line-height: 1.65;
+  letter-spacing: 0;
+}
+
+[lang="km"] body,
+[data-locale="km"] {
+  line-height: 1.7;
+}
