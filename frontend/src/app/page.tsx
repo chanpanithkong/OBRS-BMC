@@ -9,6 +9,7 @@ import {
   ArrowUp,
   Bus,
   Calendar,
+  CheckCircle2,
   Clock,
   Droplets,
   Globe,
@@ -20,11 +21,9 @@ import {
   Moon,
   Navigation,
   Phone,
-  QrCode,
   ShieldCheck,
   Smartphone,
   Sun,
-  Tag,
   Ticket,
   Usb,
   Users,
@@ -39,6 +38,7 @@ import { apiFetch, formatMoney } from "@/lib/api";
 interface FlashDeal {
   id: string;
   routeTitle: string;
+  corridorBadge: string;
   timeLabel: string;
   applyPeriod: string;
   saleUsd: number;
@@ -54,119 +54,128 @@ interface FlashDeal {
 const FALLBACK_FLASH_DEALS: FlashDeal[] = [
   {
     id: "deal-pp-sr-0730",
-    routeTitle: "Phnom Penh to Siem Reap (VIP Express)",
+    routeTitle: "Phnom Penh to Siem Reap",
+    corridorBadge: "PP → SR",
     timeLabel: "07:30",
-    applyPeriod: "2026-12-01 to 2026-12-31",
+    applyPeriod: "2026-12-01 – 2026-12-31",
     saleUsd: 12,
     origUsd: 15,
     originCode: "PP",
     destCode: "SR",
+    availableSeats: 18,
   },
   {
     id: "deal-pp-shv-0800",
-    routeTitle: "Phnom Penh to Sihanoukville (Expressway)",
+    routeTitle: "Phnom Penh to Sihanoukville",
+    corridorBadge: "PP → SHV",
     timeLabel: "08:00",
-    applyPeriod: "2026-12-01 to 2026-12-31",
+    applyPeriod: "2026-12-01 – 2026-12-31",
     saleUsd: 11,
     origUsd: 14,
     originCode: "PP",
     destCode: "SHV",
+    availableSeats: 22,
   },
   {
     id: "deal-pp-btb-0900",
-    routeTitle: "Phnom Penh to Battambang (Direct Coach)",
+    routeTitle: "Phnom Penh to Battambang",
+    corridorBadge: "PP → BTB",
     timeLabel: "09:00",
-    applyPeriod: "2026-12-01 to 2026-12-31",
+    applyPeriod: "2026-12-01 – 2026-12-31",
     saleUsd: 10,
     origUsd: 13,
     originCode: "PP",
     destCode: "BTB",
+    availableSeats: 14,
   },
   {
     id: "deal-pp-sr-1400",
-    routeTitle: "Phnom Penh to Siem Reap (Afternoon VIP)",
+    routeTitle: "Phnom Penh to Siem Reap (VIP)",
+    corridorBadge: "PP → SR",
     timeLabel: "14:00",
-    applyPeriod: "2026-12-01 to 2026-12-31",
+    applyPeriod: "2026-12-01 – 2026-12-31",
     saleUsd: 13,
     origUsd: 16,
     originCode: "PP",
     destCode: "SR",
+    availableSeats: 11,
   },
 ];
 
-const WHY_CHOOSE_US = [
-  {
-    icon: Droplets,
-    title: "Complimentary Water",
-    desc: "Fresh chilled bottled water and refreshing cold towel provided on every intercity departure.",
-  },
+const WHY_TRAVEL_WITH_US = [
   {
     icon: ShieldCheck,
     title: "Passenger Insurance",
-    desc: "Comprehensive domestic and cross-border passenger liability coverage included in every ticket.",
-  },
-  {
-    icon: Usb,
-    title: "Power & USB Charger",
-    desc: "Individual high-speed USB-A and USB-C charging ports at every reclining passenger seat.",
-  },
-  {
-    icon: Headphones,
-    title: "24/7 Customer Service",
-    desc: "Dedicated Khmer and English travel support team available day and night via phone and chat.",
-  },
-  {
-    icon: Wind,
-    title: "Air Conditioned Fleet",
-    desc: "Modern climate-controlled coaches inspected daily by certified in-house fleet engineers.",
-  },
-  {
-    icon: QrCode,
-    title: "Instant KHQR & E-Ticket",
-    desc: "Pay seamlessly in USD or KHR via KHQR, card, or station counter with instant QR boarding passes.",
+    desc: "Comprehensive domestic and cross-border passenger liability coverage included on every ticket.",
   },
   {
     icon: Armchair,
     title: "VIP Reclining Seats",
-    desc: "Spacious ergonomic cabin layouts with generous legroom for comfortable long-distance travel.",
+    desc: "Ergonomic cabin seating with extra legroom and quiet suspension for long-distance comfort.",
+  },
+  {
+    icon: Ticket,
+    title: "Instant KHQR & E-Ticket",
+    desc: "Seamless USD and KHR checkout with HMAC-verified digital QR boarding passes.",
   },
   {
     icon: Navigation,
     title: "GPS Tracking System",
-    desc: "Real-time fleet telemetry, speed monitoring, and live dispatch oversight across every route.",
+    desc: "Live fleet telemetry, speed monitoring, and real-time dispatch oversight on every route.",
+  },
+  {
+    icon: Usb,
+    title: "Power & USB Charger",
+    desc: "Dedicated USB-A and USB-C fast charging ports available at every passenger seat.",
+  },
+  {
+    icon: Wind,
+    title: "Air Conditioned Fleet",
+    desc: "Modern climate-controlled coaches inspected daily by certified in-house mechanics.",
   },
   {
     icon: Clock,
     title: "Reliable Daily Schedule",
-    desc: "Frequent morning, afternoon, and night departures connecting major Cambodian provinces and borders.",
+    desc: "Punctual morning, afternoon, and night departures linking Cambodia's major terminals.",
+  },
+  {
+    icon: Droplets,
+    title: "Complimentary Water",
+    desc: "Chilled bottled water and refreshing cold towel provided on every intercity journey.",
+  },
+  {
+    icon: Headphones,
+    title: "24/7 Customer Service",
+    desc: "Responsive Khmer and English passenger support available around the clock.",
   },
 ];
 
-const TRENDING_DESTINATIONS = [
+const FEATURED_PHOTO_DESTINATIONS = [
   {
     name: "Siem Reap",
+    tag: "Most Popular",
     subtitle: "Angkor Wat & Cultural Heritage",
+    duration: "5h 30m",
+    fromUsd: 12,
     image: "/images/dest-siem-reap.jpg",
     destCode: "SR",
   },
   {
-    name: "Sihanoukville",
-    subtitle: "Coastal Beaches & Island Piers",
-    image: "/images/dest-sihanoukville.svg",
-    destCode: "SHV",
-  },
-  {
-    name: "Battambang",
-    subtitle: "Colonial Riverfront & Countryside",
-    image: "/images/dest-battambang.svg",
-    destCode: "BTB",
-  },
-  {
     name: "Kampot",
+    tag: "Scenic Escape",
     subtitle: "Riverside Sunsets & Bokor Views",
+    duration: "3h 15m",
+    fromUsd: 9,
     image: "/images/dest-kampot.jpg",
     destCode: "KPT",
   },
+];
+
+const QUICK_DESTINATIONS = [
+  { name: "Sihanoukville", subtitle: "Expressway Direct · Coastal Piers", duration: "2h 45m", fromUsd: 11, destCode: "SHV" },
+  { name: "Battambang", subtitle: "Colonial Riverfront & Countryside", duration: "4h 45m", fromUsd: 10, destCode: "BTB" },
+  { name: "Poipet", subtitle: "Western Border Express Corridor", duration: "6h 15m", fromUsd: 14, destCode: "PPT" },
+  { name: "Kampong Cham", subtitle: "Mekong Riverside Gateway", duration: "2h 30m", fromUsd: 7, destCode: "KPC" },
 ];
 
 const DOMESTIC_ROUTES = [
@@ -196,6 +205,46 @@ const REGIONAL_ROUTES = [
 ];
 
 const PAYMENT_BADGES = ["KHQR", "ABA Pay", "Wing", "Visa", "Mastercard", "Cash Counter"];
+
+// Clean deterministic 13x13 QR-style matrix for the boarding pass preview
+const QR_MATRIX = [
+  "1111101011111",
+  "1000100110001",
+  "1010101010101",
+  "1000101110001",
+  "1111100011111",
+  "0000001000000",
+  "1011011101101",
+  "0100100010010",
+  "1111101101011",
+  "1000100110100",
+  "1010101011011",
+  "1000101100101",
+  "1111101011011",
+];
+
+function RealisticQrGraphic() {
+  return (
+    <svg viewBox="0 0 130 130" className="h-24 w-24" aria-hidden="true">
+      <rect width="130" height="130" fill="#FFFFFF" rx="6" />
+      {QR_MATRIX.map((row, r) =>
+        row.split("").map((cell, c) =>
+          cell === "1" ? (
+            <rect
+              key={`${r}-${c}`}
+              x={8 + c * 8.8}
+              y={8 + r * 8.8}
+              width="7.8"
+              height="7.8"
+              rx="1"
+              fill="#0F172A"
+            />
+          ) : null
+        )
+      )}
+    </svg>
+  );
+}
 
 export default function PublicStorefrontPage() {
   const router = useRouter();
@@ -232,9 +281,10 @@ export default function PublicStorefrontPage() {
               : "08:00";
             return {
               id: `${t.trip_id}-${idx}`,
-              routeTitle: `${t.route_name || "Phnom Penh to Siem Reap"} (${depTime})`,
+              routeTitle: t.route_name || "Phnom Penh to Siem Reap",
+              corridorBadge: "PP → SR",
               timeLabel: depTime,
-              applyPeriod: `${tomorrowIso} to 2026-12-31`,
+              applyPeriod: `${tomorrowIso} – 2026-12-31`,
               saleUsd: salePrice,
               origUsd: Math.max(basePrice, salePrice + 2),
               originCode: "PP",
@@ -261,37 +311,32 @@ export default function PublicStorefrontPage() {
     return () => window.removeEventListener("scroll", onScroll);
   }, []);
 
+  // Concise station labels so dropdown triggers never awkwardly truncate on desktop
   const stationOptions =
     stations.length > 0
-      ? stations.map((s) => ({
-          value: s.code,
-          label: `${s.code} — ${locale === "km" && s.display_name_km ? s.display_name_km : s.display_name}`,
-        }))
+      ? stations.map((s) => {
+          const rawName = locale === "km" && s.display_name_km ? s.display_name_km : s.display_name;
+          const cleanName = rawName.replace(/\s+(Central|Angkor|Express|Bus)?\s*Terminal$/i, "").trim();
+          return {
+            value: s.code,
+            label: `${cleanName} (${s.code})`,
+          };
+        })
       : [
-          { value: "PP", label: "PP — Phnom Penh" },
-          { value: "SR", label: "SR — Siem Reap" },
-          { value: "BTB", label: "BTB — Battambang" },
-          { value: "SHV", label: "SHV — Sihanoukville" },
+          { value: "PP", label: "Phnom Penh (PP)" },
+          { value: "SR", label: "Siem Reap (SR)" },
+          { value: "BTB", label: "Battambang (BTB)" },
+          { value: "SHV", label: "Sihanoukville (SHV)" },
         ];
 
   const handleHeroSearch = (e: React.FormEvent) => {
     e.preventDefault();
-    const qs = new URLSearchParams({
-      origin,
-      destination,
-      date,
-      travelers,
-    });
+    const qs = new URLSearchParams({ origin, destination, date, travelers });
     router.push(`/search?${qs.toString()}`);
   };
 
   const navigateRoute = (orig: string, dest: string) => {
-    const qs = new URLSearchParams({
-      origin: orig,
-      destination: dest,
-      date,
-      travelers,
-    });
+    const qs = new URLSearchParams({ origin: orig, destination: dest, date, travelers });
     router.push(`/search?${qs.toString()}`);
   };
 
@@ -317,49 +362,46 @@ export default function PublicStorefrontPage() {
     : tr("Sign in Account");
 
   return (
-    <div className="min-h-screen bg-background text-foreground">
-      {/* 1. Sticky Top Navigation Bar */}
+    <div className="min-h-screen overflow-x-hidden bg-background text-foreground">
+      {/* 1. Clean Sticky Navigation Bar */}
       <header className="sticky top-0 z-40 border-b border-border/80 bg-card/95 backdrop-blur-md">
-        <div className="mx-auto flex h-[72px] max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
-          {/* Brand Logo */}
-          <Link href="/" className="flex items-center gap-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-gradient-to-br from-[#EA580C] to-[#1E2952] text-white shadow-md">
-              <Bus className="h-6 w-6" />
+        <div className="mx-auto flex h-[68px] max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
+          <Link href="/" className="flex items-center gap-2.5">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#0F172A] text-white shadow-xs dark:bg-[#EA580C]">
+              <Bus className="h-5 w-5 text-[#F97316] dark:text-white" />
             </div>
             <div className="leading-tight">
-              <p className="khmer-safe text-base font-extrabold tracking-tight text-[#1E2952] dark:text-white">
+              <p className="khmer-safe text-[15px] font-bold tracking-tight text-foreground">
                 {tr("ICT BMC Express")}
               </p>
-              <p className="khmer-safe text-[11px] font-medium text-[#EA580C]">
+              <p className="khmer-safe text-[11px] font-medium text-muted-fg">
                 {tr("Online Bus Reservation")}
               </p>
             </div>
           </Link>
 
-          {/* Center Navigation Links */}
-          <nav className="hidden items-center gap-6 text-sm font-medium text-foreground/85 lg:flex">
-            <a href="#flash-sale" className="khmer-safe transition-colors hover:text-[#EA580C]">
+          <nav className="hidden items-center gap-7 text-sm font-medium text-muted-fg lg:flex">
+            <a href="#flash-sale" className="khmer-safe transition-colors hover:text-foreground">
               {tr("Flash Sale")}
             </a>
-            <a href="#why-choose-us" className="khmer-safe transition-colors hover:text-[#EA580C]">
-              {tr("Why Choose Us")}
+            <a href="#why-choose-us" className="khmer-safe transition-colors hover:text-foreground">
+              {tr("Why Travel With Us")}
             </a>
-            <a href="#destinations" className="khmer-safe transition-colors hover:text-[#EA580C]">
+            <a href="#destinations" className="khmer-safe transition-colors hover:text-foreground">
               {tr("Destinations")}
             </a>
-            <a href="#routes" className="khmer-safe transition-colors hover:text-[#EA580C]">
+            <a href="#routes" className="khmer-safe transition-colors hover:text-foreground">
               {tr("Routes")}
             </a>
-            <Link href="/my-trips" className="khmer-safe transition-colors hover:text-[#EA580C]">
+            <Link href="/my-trips" className="khmer-safe transition-colors hover:text-foreground">
               {tr("Manage Booking")}
             </Link>
-            <Link href="/ticket" className="khmer-safe transition-colors hover:text-[#EA580C]">
+            <Link href="/ticket" className="khmer-safe transition-colors hover:text-foreground">
               {tr("Mobile Ticket")}
             </Link>
           </nav>
 
-          {/* Right Utilities & Primary Orange CTA */}
-          <div className="flex items-center gap-2 sm:gap-3">
+          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => setLocale(locale === "en" ? "km" : "en")}
@@ -381,7 +423,7 @@ export default function PublicStorefrontPage() {
 
             <Link
               href={platformHref}
-              className="khmer-safe hidden items-center gap-2 rounded-lg bg-[#EA580C] px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-all hover:bg-[#C2410C] sm:inline-flex"
+              className="khmer-safe hidden items-center gap-2 rounded-lg bg-[#EA580C] px-4 py-2 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-[#C2410C] sm:inline-flex"
             >
               <LogIn className="h-4 w-4" />
               {platformCtaLabel}
@@ -398,50 +440,25 @@ export default function PublicStorefrontPage() {
           </div>
         </div>
 
-        {/* Mobile Drawer */}
         {mobileMenuOpen && (
           <div className="border-t border-border bg-card px-4 py-4 lg:hidden">
-            <div className="flex flex-col space-y-2.5 text-sm font-medium">
-              <a
-                href="#flash-sale"
-                onClick={() => setMobileMenuOpen(false)}
-                className="khmer-safe rounded-lg px-3 py-2 hover:bg-muted"
-              >
+            <div className="flex flex-col space-y-1.5 text-sm font-medium">
+              <a href="#flash-sale" onClick={() => setMobileMenuOpen(false)} className="khmer-safe rounded-lg px-3 py-2 hover:bg-muted">
                 {tr("Flash Sale")}
               </a>
-              <a
-                href="#why-choose-us"
-                onClick={() => setMobileMenuOpen(false)}
-                className="khmer-safe rounded-lg px-3 py-2 hover:bg-muted"
-              >
-                {tr("Why Choose Us")}
+              <a href="#why-choose-us" onClick={() => setMobileMenuOpen(false)} className="khmer-safe rounded-lg px-3 py-2 hover:bg-muted">
+                {tr("Why Travel With Us")}
               </a>
-              <a
-                href="#destinations"
-                onClick={() => setMobileMenuOpen(false)}
-                className="khmer-safe rounded-lg px-3 py-2 hover:bg-muted"
-              >
+              <a href="#destinations" onClick={() => setMobileMenuOpen(false)} className="khmer-safe rounded-lg px-3 py-2 hover:bg-muted">
                 {tr("Destinations")}
               </a>
-              <a
-                href="#routes"
-                onClick={() => setMobileMenuOpen(false)}
-                className="khmer-safe rounded-lg px-3 py-2 hover:bg-muted"
-              >
+              <a href="#routes" onClick={() => setMobileMenuOpen(false)} className="khmer-safe rounded-lg px-3 py-2 hover:bg-muted">
                 {tr("Routes")}
               </a>
-              <Link
-                href="/my-trips"
-                onClick={() => setMobileMenuOpen(false)}
-                className="khmer-safe rounded-lg px-3 py-2 hover:bg-muted"
-              >
+              <Link href="/my-trips" onClick={() => setMobileMenuOpen(false)} className="khmer-safe rounded-lg px-3 py-2 hover:bg-muted">
                 {tr("Manage Booking")}
               </Link>
-              <Link
-                href="/ticket"
-                onClick={() => setMobileMenuOpen(false)}
-                className="khmer-safe rounded-lg px-3 py-2 hover:bg-muted"
-              >
+              <Link href="/ticket" onClick={() => setMobileMenuOpen(false)} className="khmer-safe rounded-lg px-3 py-2 hover:bg-muted">
                 {tr("Mobile Ticket")}
               </Link>
               <Link
@@ -457,42 +474,58 @@ export default function PublicStorefrontPage() {
         )}
       </header>
 
-      {/* 2. Panoramic Hero Banner & Floating Booking Search Widget */}
-      <section className="relative overflow-hidden">
-        <div className="relative h-[440px] w-full sm:h-[480px] lg:h-[520px]">
+      {/* 2. Photographic Editorial Hero & Floating Booking Widget */}
+      <section className="relative">
+        <div className="relative h-[390px] w-full overflow-hidden bg-[#0B132B] sm:h-[420px]">
           <img
-            src="/images/hero-bus-cambodia.svg"
-            alt={tr("ICT BMC Express Luxury Coach in Cambodia")}
-            className="h-full w-full object-cover object-center"
+            src="/images/dest-siem-reap.jpg"
+            alt={tr("Cambodia Intercity Express Travel")}
+            className="h-full w-full object-cover object-center opacity-55"
           />
-          <div className="absolute inset-0 bg-gradient-to-b from-[#0F172A]/60 via-[#0F172A]/35 to-[#0F172A]/75" />
+          <div className="absolute inset-0 bg-gradient-to-r from-[#0B132B]/95 via-[#0F1B3D]/80 to-[#0B132B]/55" />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#0B132B]/85 via-transparent to-[#0B132B]/30" />
 
-          {/* Hero Copy */}
-          <div className="absolute inset-0 mx-auto flex max-w-7xl flex-col justify-center px-4 pb-28 sm:px-6 lg:px-8">
+          <div className="absolute inset-0 mx-auto flex max-w-7xl flex-col justify-center px-4 pb-20 sm:px-6 lg:px-8">
             <div className="max-w-2xl">
-              <span className="khmer-safe inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3.5 py-1 text-xs font-semibold text-amber-200 backdrop-blur-sm">
-                <ShieldCheck className="h-3.5 w-3.5" />
-                {tr("Cambodia's Trusted Intercity Bus Network")}
-              </span>
-              <h1 className="khmer-safe mt-3 text-3xl font-extrabold tracking-tight text-white drop-shadow sm:text-4xl lg:text-5xl">
+              <div className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/10 px-3.5 py-1 text-xs font-medium text-white/95 backdrop-blur-md">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#F97316]" />
+                <span className="khmer-safe">{tr("Cambodia's Trusted Intercity Bus Network")}</span>
+              </div>
+              <h1 className="khmer-safe mt-4 text-3xl font-bold tracking-tight text-white sm:text-4xl lg:text-[44px] lg:leading-[1.12]">
                 {tr("Travel Across Cambodia in Comfort & Safety")}
               </h1>
-              <p className="khmer-safe mt-3 text-sm text-white/90 sm:text-base">
+              <p className="khmer-safe mt-3 max-w-xl text-sm leading-relaxed text-slate-200 sm:text-base">
                 {tr("Instant seat selection, real-time schedules, KHQR & card payments, and digital QR boarding passes.")}
               </p>
+
+              {/* Subtle Trust Highlights */}
+              <div className="mt-5 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs font-medium text-slate-200">
+                <span className="khmer-safe inline-flex items-center gap-1.5">
+                  <CheckCircle2 className="h-3.5 w-3.5 text-[#FB923C]" />
+                  {tr("Instant QR Boarding Pass")}
+                </span>
+                <span className="khmer-safe inline-flex items-center gap-1.5">
+                  <CheckCircle2 className="h-3.5 w-3.5 text-[#FB923C]" />
+                  {tr("USD & KHR Dual Currency")}
+                </span>
+                <span className="khmer-safe inline-flex items-center gap-1.5">
+                  <CheckCircle2 className="h-3.5 w-3.5 text-[#FB923C]" />
+                  {tr("24/7 Passenger Support")}
+                </span>
+              </div>
             </div>
           </div>
         </div>
 
-        {/* Floating Booking Search Bar (overlapping bottom of hero) */}
-        <div className="relative z-20 mx-auto -mt-24 max-w-6xl px-4 sm:-mt-20 sm:px-6 lg:px-8">
+        {/* Floating Booking Search Card */}
+        <div className="relative z-20 mx-auto -mt-16 max-w-6xl px-4 sm:px-6 lg:px-8">
           <form
             onSubmit={handleHeroSearch}
-            className="rounded-2xl border border-border bg-card p-4 shadow-xl sm:p-5"
+            className="rounded-2xl border border-border bg-card p-4 shadow-xl shadow-slate-950/10 sm:p-5"
           >
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12">
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-12">
               <div className="lg:col-span-3">
-                <span className="khmer-safe mb-1 flex items-center gap-1.5 text-xs font-semibold text-muted-fg">
+                <span className="khmer-safe mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-muted-fg">
                   <Navigation className="h-3.5 w-3.5 text-[#EA580C]" />
                   {tr("Departing From")}
                 </span>
@@ -500,7 +533,7 @@ export default function PublicStorefrontPage() {
               </div>
 
               <div className="lg:col-span-3">
-                <span className="khmer-safe mb-1 flex items-center gap-1.5 text-xs font-semibold text-muted-fg">
+                <span className="khmer-safe mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-muted-fg">
                   <MapPin className="h-3.5 w-3.5 text-[#EA580C]" />
                   {tr("Going To")}
                 </span>
@@ -508,7 +541,7 @@ export default function PublicStorefrontPage() {
               </div>
 
               <div className="lg:col-span-2">
-                <span className="khmer-safe mb-1 flex items-center gap-1.5 text-xs font-semibold text-muted-fg">
+                <span className="khmer-safe mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-muted-fg">
                   <Calendar className="h-3.5 w-3.5 text-[#EA580C]" />
                   {tr("Departure Date")}
                 </span>
@@ -516,7 +549,7 @@ export default function PublicStorefrontPage() {
               </div>
 
               <div className="lg:col-span-2">
-                <span className="khmer-safe mb-1 flex items-center gap-1.5 text-xs font-semibold text-muted-fg">
+                <span className="khmer-safe mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-muted-fg">
                   <Users className="h-3.5 w-3.5 text-[#EA580C]" />
                   {tr("Travelers")}
                 </span>
@@ -536,7 +569,7 @@ export default function PublicStorefrontPage() {
               <div className="flex items-end lg:col-span-2">
                 <button
                   type="submit"
-                  className="khmer-safe inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-[#EA580C] px-4 text-sm font-bold text-white shadow-sm transition-all hover:bg-[#C2410C]"
+                  className="khmer-safe inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-[#EA580C] px-4 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-[#C2410C]"
                 >
                   {tr("Find Now")}
                   <ArrowRight className="h-4 w-4" />
@@ -548,17 +581,24 @@ export default function PublicStorefrontPage() {
       </section>
 
       {/* 3. Flash Sale Section */}
-      <section id="flash-sale" className="mx-auto max-w-7xl px-4 pt-14 pb-10 sm:px-6 lg:px-8">
-        <div className="flex items-center justify-between gap-4">
-          <div className="flex items-center gap-2">
-            <h2 className="khmer-safe text-2xl font-extrabold tracking-tight text-[#1E2952] dark:text-white sm:text-3xl">
-              {tr("Flash Sale")}
-            </h2>
-            <Zap className="h-6 w-6 fill-[#1E2952] text-[#1E2952] dark:fill-amber-400 dark:text-amber-400" />
+      <section id="flash-sale" className="mx-auto max-w-7xl px-4 pt-12 pb-12 sm:px-6 lg:px-8">
+        <div className="flex items-end justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 className="khmer-safe text-2xl font-bold tracking-tight text-foreground">
+                {tr("Flash Sale")}
+              </h2>
+              <span className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-[#EA580C]/10 text-[#EA580C]">
+                <Zap className="h-3.5 w-3.5 fill-current" />
+              </span>
+            </div>
+            <p className="khmer-safe mt-1 text-sm text-muted-fg">
+              {tr("Limited promotional fares on daily express departures.")}
+            </p>
           </div>
           <Link
             href="/search"
-            className="khmer-safe inline-flex items-center gap-1 text-sm font-semibold text-[#EA580C] hover:underline"
+            className="khmer-safe inline-flex items-center gap-1 text-sm font-semibold text-[#EA580C] hover:text-[#C2410C]"
           >
             {tr("See More")}
             <ArrowRight className="h-4 w-4" />
@@ -569,30 +609,35 @@ export default function PublicStorefrontPage() {
           {flashDeals.map((deal) => (
             <div
               key={deal.id}
-              className="flex flex-col justify-between rounded-2xl border border-border bg-card p-5 shadow-sm transition-all hover:-translate-y-0.5 hover:border-[#EA580C]/50 hover:shadow-md"
+              className="flex flex-col justify-between rounded-2xl border border-border bg-card p-5 shadow-2xs transition-all hover:border-[#EA580C]/50 hover:shadow-md"
             >
               <div>
-                <div className="flex items-start gap-2.5">
-                  <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#EA580C]/10 text-[#EA580C]">
-                    <Bus className="h-4 w-4" />
-                  </div>
-                  <h3 className="khmer-safe text-sm font-bold leading-snug text-foreground">
-                    {deal.routeTitle}
-                  </h3>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="rounded-md bg-muted px-2 py-0.5 font-mono text-[11px] font-bold text-foreground">
+                    {deal.corridorBadge}
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-muted-fg tabular-nums">
+                    <Clock className="h-3.5 w-3.5 text-[#EA580C]" />
+                    {deal.timeLabel}
+                  </span>
                 </div>
-                <p className="khmer-safe mt-3 text-xs text-muted-fg">
+
+                <h3 className="khmer-safe mt-3 text-[15px] font-bold leading-snug text-foreground">
+                  {deal.routeTitle}
+                </h3>
+                <p className="khmer-safe mt-1.5 text-xs text-muted-fg">
                   {tr("Apply Period")}: <span className="font-mono">{deal.applyPeriod}</span>
                 </p>
-                <div className="mt-3 flex items-baseline gap-2.5">
-                  <Tag className="h-4 w-4 text-muted-fg" />
-                  <span className="text-lg font-extrabold text-[#EA580C] tabular-nums">
+
+                <div className="mt-4 flex items-baseline gap-2 border-t border-border/70 pt-3.5">
+                  <span className="text-xl font-bold text-[#EA580C] tabular-nums">
                     {formatMoney(deal.saleUsd, "USD")}
                   </span>
                   <span className="text-xs font-medium text-muted-fg line-through tabular-nums">
                     {formatMoney(deal.origUsd, "USD")}
                   </span>
-                  <span className="text-[11px] text-muted-fg tabular-nums">
-                    (៛{Math.round(deal.saleUsd * 4000).toLocaleString("en-US")})
+                  <span className="ml-auto text-xs font-medium text-muted-fg tabular-nums">
+                    ៛{Math.round(deal.saleUsd * 4000).toLocaleString("en-US")}
                   </span>
                 </div>
               </div>
@@ -600,7 +645,7 @@ export default function PublicStorefrontPage() {
               <button
                 type="button"
                 onClick={() => handleBookDeal(deal)}
-                className="khmer-safe mt-4 w-full rounded-xl border-2 border-[#EA580C] bg-transparent py-2 text-sm font-bold text-[#EA580C] transition-colors hover:bg-[#EA580C] hover:text-white"
+                className="khmer-safe mt-4 w-full rounded-xl border border-[#EA580C] bg-transparent py-2 text-sm font-semibold text-[#EA580C] transition-colors hover:bg-[#EA580C] hover:text-white"
               >
                 {tr("Book Now")}
               </button>
@@ -609,149 +654,203 @@ export default function PublicStorefrontPage() {
         </div>
       </section>
 
-      {/* 4. Why Choose Us! Section */}
-      <section id="why-choose-us" className="mx-auto max-w-7xl px-4 py-12 sm:px-6 lg:px-8">
-        <div className="mx-auto max-w-2xl text-center">
-          <h2 className="khmer-safe text-2xl font-extrabold tracking-tight text-foreground sm:text-3xl">
-            {tr("Why Choose Us")}
-            <span className="text-[#EA580C]">!</span>
+      {/* 4. Why Travel With Us Section */}
+      <section id="why-choose-us" className="border-y border-border/70 bg-muted/35 py-14">
+        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+          <div className="mx-auto max-w-2xl text-center">
+            <h2 className="khmer-safe text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
+              {tr("Why Travel With Us")}
+            </h2>
+            <p className="khmer-safe mt-2 text-sm text-muted-fg sm:text-base">
+              {tr("Our schedule covers all major destinations across Cambodia with reliable express connections to neighboring countries.")}
+            </p>
+          </div>
+
+          <div className="mt-10 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+            {WHY_TRAVEL_WITH_US.map((item) => {
+              const Icon = item.icon;
+              return (
+                <div
+                  key={item.title}
+                  className="flex items-start gap-4 rounded-2xl border border-border bg-card p-5 shadow-2xs transition-colors hover:border-[#EA580C]/40"
+                >
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#EA580C]/10 text-[#EA580C]">
+                    <Icon className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="khmer-safe text-sm font-bold text-foreground">{tr(item.title)}</h3>
+                    <p className="khmer-safe mt-1 text-xs leading-relaxed text-muted-fg">{tr(item.desc)}</p>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </section>
+
+      {/* 5. Refined Dark-Navy Digital Boarding Banner */}
+      <section className="mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8">
+        <div className="relative overflow-hidden rounded-3xl bg-[#0F172A] px-6 py-10 text-white shadow-xl sm:px-10 lg:px-14 lg:py-12">
+          <div className="pointer-events-none absolute -top-24 -right-24 h-72 w-72 rounded-full bg-[#EA580C]/25 blur-3xl" />
+          <div className="pointer-events-none absolute -bottom-24 -left-24 h-72 w-72 rounded-full bg-blue-600/20 blur-3xl" />
+
+          <div className="relative grid grid-cols-1 items-center gap-10 lg:grid-cols-12">
+            {/* Left: Copy & High-Contrast CTAs */}
+            <div className="space-y-4 lg:col-span-7">
+              <span className="khmer-safe inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/10 px-3 py-1 text-xs font-semibold text-orange-300">
+                <Smartphone className="h-3.5 w-3.5" />
+                {tr("Paperless Express Experience")}
+              </span>
+              <h2 className="khmer-safe text-2xl font-bold tracking-tight text-white sm:text-3xl lg:text-4xl">
+                {tr("ICT BMC Express Digital Boarding")}
+              </h2>
+              <p className="khmer-safe max-w-xl text-sm leading-relaxed text-slate-300 sm:text-base">
+                {tr("Book seats in seconds, manage your itinerary, or scan your HMAC-verified QR ticket directly at the boarding gate—no paper printing required.")}
+              </p>
+
+              <div className="flex flex-wrap items-center gap-3 pt-2">
+                <Link
+                  href="/search"
+                  className="khmer-safe inline-flex items-center gap-2 rounded-xl bg-[#EA580C] px-5 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-[#C2410C]"
+                >
+                  {tr("Book Online Now")}
+                  <ArrowRight className="h-4 w-4" />
+                </Link>
+                <Link
+                  href="/ticket"
+                  className="khmer-safe inline-flex items-center gap-2 rounded-xl border border-white/25 bg-white/10 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-white/20"
+                >
+                  <Ticket className="h-4 w-4" />
+                  {tr("Open Mobile Ticket")}
+                </Link>
+              </div>
+            </div>
+
+            {/* Right: Crisp Boarding Pass Card with Realistic QR Matrix */}
+            <div className="flex justify-center lg:col-span-5 lg:justify-end">
+              <div className="w-full max-w-sm rounded-2xl border border-white/15 bg-white p-5 text-slate-900 shadow-2xl">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                  <div className="flex items-center gap-2">
+                    <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#0F172A] text-[#F97316]">
+                      <Bus className="h-4 w-4" />
+                    </div>
+                    <div>
+                      <p className="text-xs font-bold text-slate-900">ICT BMC Express</p>
+                      <p className="text-[10px] font-medium text-slate-500">E-Boarding Pass</p>
+                    </div>
+                  </div>
+                  <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700">
+                    VERIFIED
+                  </span>
+                </div>
+
+                <div className="mt-4 flex items-center justify-between gap-4">
+                  <div className="space-y-2.5">
+                    <div>
+                      <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Corridor</p>
+                      <p className="text-base font-extrabold text-slate-900">PP → SR</p>
+                      <p className="text-xs text-slate-500">Phnom Penh to Siem Reap</p>
+                    </div>
+                    <div className="flex items-center gap-4 text-xs">
+                      <div>
+                        <p className="text-[10px] font-semibold uppercase text-slate-400">Seat</p>
+                        <p className="font-bold text-slate-900">2A · VIP</p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] font-semibold uppercase text-slate-400">Departure</p>
+                        <p className="font-bold text-slate-900 tabular-nums">07:30</p>
+                      </div>
+                    </div>
+                    <p className="font-mono text-[11px] font-semibold text-[#EA580C]">PNR: OBRS-2026-8841</p>
+                  </div>
+
+                  <div className="shrink-0 rounded-xl border border-slate-200 bg-slate-50 p-1.5">
+                    <RealisticQrGraphic />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* 6. Explore Trending Destinations (100% Photographic + Crisp Metadata Cards) */}
+      <section id="destinations" className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
+        <div>
+          <h2 className="khmer-safe text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
+            {tr("Explore Trending Places")}
           </h2>
-          <p className="khmer-safe mt-2.5 text-sm text-muted-fg sm:text-base">
-            {tr("Our schedule covers all major destinations across Cambodia with reliable express connections to neighboring countries.")}
+          <p className="khmer-safe mt-1 text-sm text-muted-fg">
+            {tr("Click any destination to view live departures and available seats.")}
           </p>
         </div>
 
-        <div className="mt-10 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
-          {WHY_CHOOSE_US.map((item) => {
-            const Icon = item.icon;
-            return (
-              <div
-                key={item.title}
-                className="flex items-start gap-4 rounded-2xl border border-border bg-card p-5 shadow-xs transition-all hover:border-[#EA580C]/40"
-              >
-                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-[#EA580C] text-white shadow-sm">
-                  <Icon className="h-6 w-6" />
-                </div>
-                <div className="min-w-0">
-                  <h3 className="khmer-safe text-base font-bold text-foreground">{tr(item.title)}</h3>
-                  <p className="khmer-safe mt-1 text-xs leading-relaxed text-muted-fg">{tr(item.desc)}</p>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* 5. Mobile Experience & Digital Boarding Promo Banner */}
-      <section className="my-6 bg-gradient-to-r from-[#EA580C] via-[#C2410C] to-[#1E2952] text-white">
-        <div className="mx-auto grid max-w-7xl grid-cols-1 items-center gap-8 px-4 py-12 sm:px-6 lg:grid-cols-12 lg:px-8">
-          {/* Left: Stylized Phone Preview */}
-          <div className="flex justify-center lg:col-span-5">
-            <div className="relative flex items-end gap-4">
-              {/* Phone 1: Boarding QR Pass */}
-              <div className="w-48 rounded-[26px] border-4 border-white/25 bg-slate-950 p-3.5 shadow-2xl">
-                <div className="mx-auto mb-2.5 h-1.5 w-12 rounded-full bg-slate-700" />
-                <div className="rounded-2xl bg-gradient-to-br from-[#EA580C] to-amber-500 p-3 text-white">
-                  <div className="flex items-center justify-between text-[10px] font-bold">
-                    <span>ICT BMC OBRS</span>
-                    <span>VIP</span>
-                  </div>
-                  <p className="mt-1 text-xs font-extrabold">PP → SR</p>
-                  <p className="text-[10px] text-white/85">Seat 2A · 07:30</p>
-                </div>
-                <div className="mt-3 flex flex-col items-center rounded-xl bg-white p-3 text-slate-900">
-                  <QrCode className="h-16 w-16 text-[#1E2952]" />
-                  <span className="mt-1 font-mono text-[10px] font-bold">OBRS-2026-8841</span>
-                </div>
-              </div>
-
-              {/* Phone 2: Live Express Search */}
-              <div className="hidden w-44 rounded-[26px] border-4 border-white/20 bg-white p-3 text-slate-900 shadow-xl sm:block">
-                <div className="mx-auto mb-2 h-1.5 w-10 rounded-full bg-slate-200" />
-                <div className="flex items-center gap-1.5 text-xs font-extrabold text-[#1E2952]">
-                  <Bus className="h-4 w-4 text-[#EA580C]" />
-                  <span>OBRS Express</span>
-                </div>
-                <div className="mt-2.5 space-y-2">
-                  <div className="rounded-lg bg-slate-100 px-2.5 py-1.5 text-[10px] font-semibold">
-                    Phnom Penh → Siem Reap
-                  </div>
-                  <div className="rounded-lg bg-slate-100 px-2.5 py-1.5 text-[10px] font-semibold">
-                    Phnom Penh → Sihanoukville
-                  </div>
-                  <div className="rounded-lg bg-[#EA580C] px-2.5 py-1.5 text-center text-[10px] font-bold text-white">
-                    Instant KHQR Checkout
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Right: Copy, CTAs & QR */}
-          <div className="space-y-4 text-center lg:col-span-7 lg:text-left">
-            <p className="khmer-safe text-sm font-semibold uppercase tracking-widest text-amber-200">
-              {tr("Experience")}
-            </p>
-            <h2 className="khmer-safe text-3xl font-extrabold tracking-tight sm:text-4xl">
-              {tr("ICT BMC Express Digital Boarding")}
-            </h2>
-            <p className="khmer-safe max-w-xl text-sm text-white/90 sm:text-base">
-              {tr("Book seats in seconds, manage your itinerary, or scan your HMAC-verified QR ticket directly at the boarding gate—no paper printing required.")}
-            </p>
-            <div className="flex flex-wrap items-center justify-center gap-3 pt-2 lg:justify-start">
-              <Link
-                href="/search"
-                className="khmer-safe inline-flex items-center gap-2 rounded-xl bg-white px-5 py-3 text-sm font-bold text-[#1E2952] shadow-md transition-transform hover:-translate-y-0.5"
-              >
-                <Smartphone className="h-4 w-4 text-[#EA580C]" />
-                {tr("Book Online Now")}
-              </Link>
-              <Link
-                href="/ticket"
-                className="khmer-safe inline-flex items-center gap-2 rounded-xl border border-white/40 bg-white/10 px-5 py-3 text-sm font-bold text-white backdrop-blur-sm transition-colors hover:bg-white/20"
-              >
-                <Ticket className="h-4 w-4" />
-                {tr("Open Mobile Ticket")}
-              </Link>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* 6. Explore Trending Destinations (2x2 Grid) */}
-      <section id="destinations" className="mx-auto max-w-7xl px-4 py-12 sm:px-6 lg:px-8">
-        <div className="flex items-end justify-between gap-4">
-          <div>
-            <h2 className="khmer-safe text-2xl font-extrabold tracking-tight text-foreground sm:text-3xl">
-              {tr("Explore Trending Places")}
-            </h2>
-            <p className="khmer-safe mt-1 text-sm text-muted-fg">
-              {tr("Click any destination to view live departures and available seats.")}
-            </p>
-          </div>
-        </div>
-
-        <div className="mt-6 grid grid-cols-1 gap-5 sm:grid-cols-2">
-          {TRENDING_DESTINATIONS.map((dest) => (
+        {/* Featured 2-column Photography Showcase */}
+        <div className="mt-6 grid grid-cols-1 gap-5 md:grid-cols-2">
+          {FEATURED_PHOTO_DESTINATIONS.map((dest) => (
             <button
               key={dest.name}
               type="button"
               onClick={() => navigateRoute("PP", dest.destCode)}
-              className="group relative h-60 overflow-hidden rounded-2xl border border-border text-left shadow-sm transition-all hover:shadow-lg sm:h-68"
+              className="group relative h-72 overflow-hidden rounded-2xl border border-border text-left shadow-sm transition-all hover:shadow-lg"
             >
               <img
                 src={dest.image}
                 alt={dest.name}
                 className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
               />
-              <div className="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-slate-950/20 to-slate-950/40" />
-              <div className="absolute top-5 left-5">
-                <h3 className="khmer-safe text-2xl font-extrabold text-white drop-shadow">{tr(dest.name)}</h3>
-                <p className="khmer-safe mt-0.5 text-xs font-medium text-white/90">{tr(dest.subtitle)}</p>
+              {/* Strong bottom-and-top gradient scrim for guaranteed crisp text contrast */}
+              <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/30 to-slate-950/45" />
+
+              <div className="absolute top-4 left-4">
+                <span className="khmer-safe rounded-full bg-white/15 px-3 py-1 text-xs font-semibold text-white backdrop-blur-md">
+                  {tr(dest.tag)}
+                </span>
               </div>
-              <div className="absolute right-5 bottom-5 inline-flex items-center gap-1.5 rounded-full bg-white/90 px-3.5 py-1.5 text-xs font-bold text-[#1E2952] shadow-sm transition-transform group-hover:translate-x-1">
-                {tr("View Departures")}
-                <ArrowRight className="h-3.5 w-3.5 text-[#EA580C]" />
+
+              <div className="absolute inset-x-5 bottom-5 flex items-end justify-between gap-4">
+                <div>
+                  <h3 className="khmer-safe text-2xl font-bold text-white">{tr(dest.name)}</h3>
+                  <p className="khmer-safe mt-0.5 text-xs font-medium text-slate-200">{tr(dest.subtitle)}</p>
+                  <p className="mt-2 text-xs font-semibold text-orange-300 tabular-nums">
+                    {dest.duration} · {tr("From")} {formatMoney(dest.fromUsd, "USD")}
+                  </p>
+                </div>
+                <span className="khmer-safe inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-xs font-bold text-slate-900 shadow-sm transition-transform group-hover:translate-x-0.5">
+                  {tr("View Departures")}
+                  <ArrowRight className="h-3.5 w-3.5 text-[#EA580C]" />
+                </span>
+              </div>
+            </button>
+          ))}
+        </div>
+
+        {/* Secondary 4-column Clean Destination Cards (No Clip-Art) */}
+        <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {QUICK_DESTINATIONS.map((dest) => (
+            <button
+              key={dest.name}
+              type="button"
+              onClick={() => navigateRoute("PP", dest.destCode)}
+              className="group flex flex-col justify-between rounded-2xl border border-border bg-card p-5 text-left shadow-2xs transition-all hover:border-[#EA580C]/50 hover:shadow-md"
+            >
+              <div>
+                <div className="flex items-center justify-between">
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[#EA580C]/10 text-[#EA580C]">
+                    <MapPin className="h-4 w-4" />
+                  </span>
+                  <span className="font-mono text-xs font-semibold text-muted-fg">{dest.duration}</span>
+                </div>
+                <h3 className="khmer-safe mt-3 text-base font-bold text-foreground group-hover:text-[#EA580C]">
+                  {tr(dest.name)}
+                </h3>
+                <p className="khmer-safe mt-1 text-xs text-muted-fg">{tr(dest.subtitle)}</p>
+              </div>
+              <div className="mt-4 flex items-center justify-between border-t border-border/70 pt-3 text-xs font-semibold">
+                <span className="text-foreground tabular-nums">
+                  {tr("From")} <span className="text-[#EA580C]">{formatMoney(dest.fromUsd, "USD")}</span>
+                </span>
+                <ArrowRight className="h-3.5 w-3.5 text-muted-fg transition-transform group-hover:translate-x-0.5 group-hover:text-[#EA580C]" />
               </div>
             </button>
           ))}
@@ -759,10 +858,10 @@ export default function PublicStorefrontPage() {
       </section>
 
       {/* 7. Route Directory Grids */}
-      <section id="routes" className="mx-auto max-w-7xl space-y-10 px-4 py-10 sm:px-6 lg:px-8">
+      <section id="routes" className="mx-auto max-w-7xl space-y-10 px-4 py-12 sm:px-6 lg:px-8">
         <div>
-          <h2 className="khmer-safe text-xl font-extrabold text-[#1E2952] dark:text-white sm:text-2xl">
-            {tr("Local Route - Cambodia")}
+          <h2 className="khmer-safe text-xl font-bold text-foreground sm:text-2xl">
+            {tr("Domestic Routes — Cambodia")}
           </h2>
           <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
             {DOMESTIC_ROUTES.map((r) => (
@@ -780,8 +879,8 @@ export default function PublicStorefrontPage() {
         </div>
 
         <div>
-          <h2 className="khmer-safe text-xl font-extrabold text-[#1E2952] dark:text-white sm:text-2xl">
-            {tr("International Route - Thailand & Vietnam & Laos")}
+          <h2 className="khmer-safe text-xl font-bold text-foreground sm:text-2xl">
+            {tr("Regional & Cross-Border Routes")}
           </h2>
           <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
             {REGIONAL_ROUTES.map((r) => (
@@ -799,56 +898,54 @@ export default function PublicStorefrontPage() {
         </div>
       </section>
 
-      {/* 8. Warm Peach Upper Footer & Copyright Bar */}
-      <footer className="mt-10 border-t border-border bg-[#FFF7ED] text-slate-800 dark:bg-card dark:text-foreground">
-        <div className="mx-auto grid max-w-7xl grid-cols-1 gap-8 px-4 py-12 sm:px-6 lg:grid-cols-12 lg:px-8">
-          {/* Left: Brand & Contact */}
+      {/* 8. Clean Enterprise Footer & Copyright Bar */}
+      <footer className="mt-6 border-t border-border bg-muted/40 text-foreground">
+        <div className="mx-auto grid max-w-7xl grid-cols-1 gap-10 px-4 py-12 sm:px-6 lg:grid-cols-12 lg:px-8">
           <div className="space-y-3 lg:col-span-5">
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-[#EA580C] to-[#1E2952] text-white">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#0F172A] text-[#F97316] dark:bg-[#EA580C] dark:text-white">
                 <Bus className="h-5 w-5" />
               </div>
-              <span className="khmer-safe text-lg font-extrabold text-[#1E2952] dark:text-white">
+              <span className="khmer-safe text-base font-bold text-foreground">
                 {tr("ICT BMC Express")}
               </span>
             </div>
-            <p className="khmer-safe text-sm text-slate-600 dark:text-muted-fg">
+            <p className="khmer-safe max-w-sm text-sm leading-relaxed text-muted-fg">
               {tr("Enterprise Online Bus Reservation & Intercity Express Platform across Cambodia.")}
             </p>
             <div className="space-y-1.5 pt-1 text-sm">
-              <p className="flex items-center gap-2">
+              <p className="flex items-center gap-2 text-muted-fg">
                 <Mail className="h-4 w-4 text-[#EA580C]" />
-                <span className="khmer-safe font-medium">{tr("Email address")}:</span>
-                <a href="mailto:support@obrs.kh" className="font-semibold text-[#1976D2] hover:underline">
+                <span className="khmer-safe">{tr("Email address")}:</span>
+                <a href="mailto:support@obrs.kh" className="font-semibold text-foreground hover:text-[#EA580C]">
                   support@obrs.kh
                 </a>
               </p>
-              <p className="flex items-center gap-2">
+              <p className="flex items-center gap-2 text-muted-fg">
                 <Phone className="h-4 w-4 text-[#EA580C]" />
-                <span className="khmer-safe font-medium">{tr("Phone number")}:</span>
-                <span className="font-semibold tabular-nums">(+855) 23 911 911</span>
+                <span className="khmer-safe">{tr("Phone number")}:</span>
+                <span className="font-semibold text-foreground tabular-nums">(+855) 23 911 911</span>
               </p>
             </div>
           </div>
 
-          {/* Center: Quick Platform Links */}
           <div className="space-y-3 lg:col-span-3">
-            <h3 className="khmer-safe text-sm font-extrabold uppercase tracking-wider text-[#1E2952] dark:text-white">
+            <h3 className="khmer-safe text-xs font-bold uppercase tracking-wider text-muted-fg">
               {tr("Platform Access")}
             </h3>
             <ul className="space-y-2 text-sm">
               <li>
-                <Link href="/search" className="khmer-safe hover:text-[#EA580C]">
+                <Link href="/search" className="khmer-safe text-foreground/85 hover:text-[#EA580C]">
                   {tr("Find a Bus")}
                 </Link>
               </li>
               <li>
-                <Link href="/my-trips" className="khmer-safe hover:text-[#EA580C]">
+                <Link href="/my-trips" className="khmer-safe text-foreground/85 hover:text-[#EA580C]">
                   {tr("Manage Booking")}
                 </Link>
               </li>
               <li>
-                <Link href="/ticket" className="khmer-safe hover:text-[#EA580C]">
+                <Link href="/ticket" className="khmer-safe text-foreground/85 hover:text-[#EA580C]">
                   {tr("Mobile Ticket")}
                 </Link>
               </li>
@@ -860,16 +957,16 @@ export default function PublicStorefrontPage() {
             </ul>
           </div>
 
-          {/* Right: We Accept Payments */}
           <div className="space-y-3 lg:col-span-4">
-            <h3 className="khmer-safe text-sm font-extrabold uppercase tracking-wider text-[#1E2952] dark:text-white">
+            <h3 className="khmer-safe text-xs font-bold uppercase tracking-wider text-muted-fg">
               {tr("We Accept")}
             </h3>
-            <div className="flex flex-wrap gap-2">
+            {/* Clean balanced 3x2 grid — zero orphan badges */}
+            <div className="grid grid-cols-3 gap-2">
               {PAYMENT_BADGES.map((p) => (
                 <span
                   key={p}
-                  className="rounded-lg border border-orange-200 bg-white px-3 py-1.5 text-xs font-bold text-[#1E2952] shadow-2xs dark:border-border dark:bg-muted dark:text-foreground"
+                  className="flex items-center justify-center rounded-lg border border-border bg-card px-2.5 py-2 text-xs font-semibold text-foreground shadow-2xs"
                 >
                   {p}
                 </span>
@@ -878,8 +975,8 @@ export default function PublicStorefrontPage() {
           </div>
         </div>
 
-        <div className="border-t border-orange-200/70 bg-white/70 dark:border-border dark:bg-background/60">
-          <div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-2 px-4 py-4 text-xs text-slate-600 sm:flex-row sm:px-6 lg:px-8 dark:text-muted-fg">
+        <div className="border-t border-border/80 bg-card/70">
+          <div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-2 px-4 py-4 text-xs text-muted-fg sm:flex-row sm:px-6 lg:px-8">
             <p className="khmer-safe">
               © 2026 ICT BMC Online Bus Reservation System (OBRS). {tr("All rights reserved.")}
             </p>
@@ -887,7 +984,7 @@ export default function PublicStorefrontPage() {
               <Link href="/login" className="khmer-safe hover:text-[#EA580C]">
                 {tr("Sign in Account")}
               </Link>
-              <span>|</span>
+              <span>·</span>
               <Link href="/search" className="khmer-safe hover:text-[#EA580C]">
                 {tr("Book a Seat")}
               </Link>
@@ -902,9 +999,9 @@ export default function PublicStorefrontPage() {
           type="button"
           onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
           aria-label={tr("Back to top")}
-          className="fixed right-5 bottom-5 z-40 flex h-11 w-11 items-center justify-center rounded-full bg-[#EA580C] text-white shadow-lg transition-transform hover:scale-105 hover:bg-[#C2410C]"
+          className="fixed right-5 bottom-5 z-40 flex h-10 w-10 items-center justify-center rounded-full bg-[#0F172A] text-white shadow-lg transition-transform hover:scale-105 hover:bg-[#EA580C]"
         >
-          <ArrowUp className="h-5 w-5" />
+          <ArrowUp className="h-4 w-4" />
         </button>
       )}
     </div>
