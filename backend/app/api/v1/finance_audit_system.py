@@ -249,7 +249,7 @@ async def review_closing_variance(
     if ctx.staff and sh.cashier_id == ctx.staff.id:
         raise forbidden(
             "SEPARATION_OF_DUTIES_VIOLATION",
-            "Cashier cannot self-approve a nonzero shift variance (SEC-05)",
+            "Cashier cannot self-approve a nonzero shift variance",
         )
     reason = str(payload.get("reason") or payload.get("disposition_note") or "").strip()
     if not reason:
@@ -431,7 +431,7 @@ async def validate_import_batch(
 
     rows = imp.source_rows if isinstance(imp.source_rows, list) else []
     if len(rows) > 5000:
-        raise unprocessable("IMPORT_ROW_LIMIT_EXCEEDED", "Batch exceeds 5,000 row quarantine limit (SEC-29)")
+        raise unprocessable("IMPORT_ROW_LIMIT_EXCEEDED", "Batch exceeds 5,000 row quarantine limit")
 
     stations = {
         s.code.upper(): s
@@ -486,7 +486,7 @@ async def commit_import_batch(
     if imp.status == "committed":
         return serialize_model(imp)
     if imp.status != "validated" or imp.errors > 0:
-        raise conflict("INVALID_STATE", "Import batch must pass validation with zero errors before commit (FR-126)")
+        raise conflict("INVALID_STATE", "Import batch must pass validation with zero errors before commit")
 
     stations = {
         s.code.upper(): s
@@ -948,7 +948,7 @@ async def delete_attachment(
     if not att:
         raise not_found("ATTACHMENT_NOT_FOUND", "Attachment not found")
     if att.retention_hold:
-        raise conflict("RETENTION_HOLD_ACTIVE", "Evidence under retention hold cannot be deleted (SEC-20)")
+        raise conflict("RETENTION_HOLD_ACTIVE", "Evidence under retention hold cannot be deleted")
     await db.delete(att)
     await db.commit()
     return {"deleted": True}

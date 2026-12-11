@@ -1,0 +1,237 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg: 248 250 252;
+  --fg: 15 23 42;
+  --card: 255 255 255;
+  --card-hover: 241 245 249;
+  --muted: 241 245 249;
+  --muted-fg: 100 116 139;
+  --border: 226 232 240;
+
+  --primary: 37 99 235;
+  --primary-fg: 255 255 255;
+  --accent: 239 246 255;
+
+  --success: 5 150 105;
+  --success-soft: 236 253 245;
+  --warning: 217 119 6;
+  --warning-soft: 255 251 235;
+  --danger: 225 29 72;
+  --danger-soft: 255 241 242;
+  --info: 2 132 199;
+  --info-soft: 240 249 255;
+}
+
+.dark {
+  --bg: 9 14 26;
+  --fg: 241 245 249;
+  --card: 17 24 39;
+  --card-hover: 30 41 59;
+  --muted: 30 41 59;
+  --muted-fg: 148 163 184;
+  --border: 51 65 85;
+
+  --primary: 59 130 246;
+  --primary-fg: 255 255 255;
+  --accent: 30 58 138;
+
+  --success: 52 211 153;
+  --success-soft: 6 78 59;
+  --warning: 251 191 36;
+  --warning-soft: 120 53 15;
+  --danger: 251 113 133;
+  --danger-soft: 136 19 55;
+  --info: 56 189 248;
+  --info-soft: 12 74 110;
+}
+
+/* Accent color presets */
+[data-accent="emerald"] {
+  --primary: 5 150 105;
+  --accent: 209 250 229;
+}
+.dark[data-accent="emerald"] {
+  --primary: 16 185 129;
+  --accent: 6 78 59;
+}
+[data-accent="violet"] {
+  --primary: 124 58 237;
+  --accent: 237 233 254;
+}
+.dark[data-accent="violet"] {
+  --primary: 167 139 250;
+  --accent: 76 29 149;
+}
+[data-accent="cyan"] {
+  --primary: 8 145 178;
+  --accent: 207 250 254;
+}
+.dark[data-accent="cyan"] {
+  --primary: 34 211 238;
+  --accent: 22 78 99;
+}
+[data-accent="amber"] {
+  --primary: 217 119 6;
+  --accent: 254 243 199;
+}
+.dark[data-accent="amber"] {
+  --primary: 245 158 11;
+  --accent: 120 53 15;
+}
+
+/* Accessible font scaling */
+html[data-text-size="sm"] {
+  font-size: 14px;
+}
+html[data-text-size="md"] {
+  font-size: 16px;
+}
+html[data-text-size="lg"] {
+  font-size: 17.5px;
+}
+html[data-text-size="xl"] {
+  font-size: 19px;
+}
+
+body {
+  background-color: rgb(var(--bg));
+  color: rgb(var(--fg));
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+.khmer-safe {
+  line-height: 1.65;
+  letter-spacing: 0;
+}
+
+/* ─── Production Khmer Script Typography & Anti-Clipping Engine ─── */
+html[lang="km"] body,
+html[data-locale="km"] body {
+  font-family: "Kantumruy Pro", "Noto Sans Khmer", "Khmer OS Siemreap", "Khmer OS Battambang", "Inter", system-ui, -apple-system, sans-serif;
+  line-height: 1.75;
+}
+
+/* Prevent non-zero letter-spacing & uppercase from detaching Khmer combining vowels & subscripts */
+html[lang="km"] *,
+html[data-locale="km"] * {
+  letter-spacing: 0 !important;
+  font-feature-settings: normal;
+}
+
+html[lang="km"] .uppercase,
+html[data-locale="km"] .uppercase {
+  text-transform: none !important;
+}
+
+/* Ensure stacked Khmer superscript vowels & subscript coeng never collide or clip vertically */
+html[lang="km"] .khmer-safe,
+html[data-locale="km"] .khmer-safe,
+html[lang="km"] p,
+html[data-locale="km"] p,
+html[lang="km"] label,
+html[data-locale="km"] label,
+html[lang="km"] li,
+html[data-locale="km"] li,
+html[lang="km"] td,
+html[data-locale="km"] td,
+html[lang="km"] th,
+html[data-locale="km"] th {
+  line-height: 1.75 !important;
+}
+
+html[lang="km"] h1,
+html[data-locale="km"] h1,
+html[lang="km"] h2,
+html[data-locale="km"] h2,
+html[lang="km"] h3,
+html[data-locale="km"] h3,
+html[lang="km"] h4,
+html[data-locale="km"] h4 {
+  line-height: 1.55 !important;
+}
+
+html[lang="km"] button,
+html[data-locale="km"] button,
+html[lang="km"] input,
+html[data-locale="km"] input,
+html[lang="km"] a,
+html[data-locale="km"] a {
+  line-height: 1.6 !important;
+}
+
+/* Prevent overflow:hidden (.truncate) from slicing off top vowels (ី ឺ ំ) and bottom subscripts (ជើងអក្សរ) */
+html[lang="km"] .truncate,
+html[data-locale="km"] .truncate {
+  line-height: 1.75 !important;
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+
+/* Keep ultra-small utility sizes legible for 3-tier stacked Khmer syllables */
+html[lang="km"] .text-\[10px\],
+html[data-locale="km"] .text-\[10px\],
+html[lang="km"] .text-\[11px\],
+html[data-locale="km"] .text-\[11px\] {
+  font-size: 0.76rem !important;
+  line-height: 1.65 !important;
+}
+
+/* ─── Simplified Chinese (zh-CN) Typography ─── */
+html[lang="zh"] body,
+html[data-locale="zh"] body {
+  font-family: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", "Inter", system-ui, -apple-system, sans-serif;
+  line-height: 1.65;
+}
+
+html[lang="zh"] * ,
+html[data-locale="zh"] * {
+  letter-spacing: 0.01em;
+}
+
+/* ─── Smooth Animated Shimmer Skeletons (Light & Dark Mode) ─── */
+@keyframes obrs-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.skeleton-shimmer {
+  position: relative;
+  overflow: hidden;
+  background-color: rgb(var(--border) / 0.65);
+}
+
+.dark .skeleton-shimmer {
+  background-color: rgb(var(--muted) / 0.85);
+}
+
+.skeleton-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.55) 50%,
+    transparent 100%
+  );
+  animation: obrs-shimmer 1.35s ease-in-out infinite;
+}
+
+.dark .skeleton-shimmer::after {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.09) 50%,
+    transparent 100%
+  );
+}

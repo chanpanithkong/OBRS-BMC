@@ -171,7 +171,7 @@ async def confirm_booking_endpoint(
             settlement = stls[-1]
 
     if settlement is None:
-        raise conflict("SETTLEMENT_REQUIRED", "Cannot confirm booking without a verified matching settlement (FR-061)")
+        raise conflict("SETTLEMENT_REQUIRED", "Cannot confirm booking without a verified matching settlement")
 
     eff_now = getattr(request.state, "effective_now", None) or utc_now()
     bkg, _tkts, rec_case = await finalize_booking_confirmation(
@@ -218,7 +218,7 @@ async def execute_counter_sale(
     verify_station_scope(ctx, shift.station_id)
     # FR-066 / AC-066 / WF-05: Shift must be open and match tender currency
     if shift.status != "open":
-        raise conflict("INVALID_STATE", "Cannot record cash sale against a closed or counted shift (FR-066)")
+        raise conflict("INVALID_STATE", "Cannot record cash sale against a closed or counted shift")
 
     tender_currency = str(payload.get("currency") or shift.currency)
     if tender_currency != shift.currency:
@@ -376,7 +376,7 @@ async def initiate_payment_intent(
     expected_amount = Decimal(str(payload.get("amount") or bkg.total)).quantize(Decimal("0.01"))
     expected_curr = str(payload.get("currency") or bkg.currency)
     if not payload.get("is_exchange_delta") and (expected_amount != bkg.total.quantize(Decimal("0.01")) or expected_curr != bkg.currency):
-        raise conflict("AMOUNT_MISMATCH", "Payment intent must match reservation total and currency (FR-069)")
+        raise conflict("AMOUNT_MISMATCH", "Payment intent must match reservation total and currency")
 
     doc_no = await next_document_number(db, ctx.tenant_id, "PAY", eff_now.year)
     provider_ref = f"PSP-{doc_no}-{uuid.uuid4().hex[:6].upper()}"
@@ -434,7 +434,7 @@ async def ingest_provider_webhook(
         ctx.role_code == "SYS" or bool(ctx.permissions.get("PAY", {}).get("manage"))
     )
     if not sig_ok and not staff_ok:
-        raise unauthorized("INVALID_PROVIDER_SIGNATURE", "Provider callback signature verification failed (SEC-12)")
+        raise unauthorized("INVALID_PROVIDER_SIGNATURE", "Provider callback signature verification failed")
 
     tid = await resolve_public_tenant_id(db, ctx, payload.get("operator_code"))
     eff_now = getattr(request.state, "effective_now", None) or utc_now()
@@ -457,7 +457,7 @@ async def ingest_provider_webhook(
     ).scalar_one_or_none()
     if existing_ev:
         if existing_ev.payload_digest != payload_digest:
-            raise conflict("KEY_MISMATCH", "provider_event_ref replayed with altered payload (SEC-13)")
+            raise conflict("KEY_MISMATCH", "provider_event_ref replayed with altered payload")
         return {
             "acknowledged": True,
             "deduplicated": True,
@@ -651,7 +651,7 @@ async def resolve_reconciliation_case(
             "Independent provider evidence_ref is mandatory before resolving a variance case (FR-076)",
         )
     if evidence_ref.lower().startswith("screenshot"):
-        raise unprocessable("INVALID_EVIDENCE", "A customer screenshot cannot authorize settlement resolution (WF-04)")
+        raise unprocessable("INVALID_EVIDENCE", "A customer screenshot cannot authorize settlement resolution")
 
     rc.evidence_ref = evidence_ref
     rc.resolution_code = str(payload.get("resolution_code") or "REFUND_OR_ADJUSTED")
@@ -730,7 +730,7 @@ async def verify_ticket_token(
     tkt = (await db.execute(select(Ticket).where(Ticket.id == tok.ticket_id))).scalar_one()
     now = utc_now()
     if not tok.active or tkt.status == "superseded":
-        raise conflict("TOKEN_SUPERSEDED", "Ticket credential has been superseded (FR-078, FR-080)")
+        raise conflict("TOKEN_SUPERSEDED", "Ticket credential has been superseded")
     if tkt.status != "issued" or (ensure_utc(tok.valid_until) or now) <= now:
         raise conflict("INVALID_STATE", f"Ticket credential is not valid for travel (status={tkt.status})")
     return {

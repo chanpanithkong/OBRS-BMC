@@ -10,12 +10,17 @@ venv/
 *.sqlite3
 *.db
 
-# Node / Next.js Frontend
-/frontend/node_modules/
-/frontend/.next/
-/frontend/out/
-/frontend/tsconfig.tsbuildinfo
-/frontend/pnpm-workspace.yaml
+# Node / Next.js Separated Frontends (Passenger Web & Operator Admin)
+/frontend-web/node_modules/
+/frontend-web/.next/
+/frontend-web/out/
+/frontend-web/tsconfig.tsbuildinfo
+/frontend-web/pnpm-workspace.yaml
+/frontend-admin/node_modules/
+/frontend-admin/.next/
+/frontend-admin/out/
+/frontend-admin/tsconfig.tsbuildinfo
+/frontend-admin/pnpm-workspace.yaml
 npm-debug.log*
 pnpm-debug.log*
 

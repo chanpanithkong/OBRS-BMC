@@ -55,7 +55,7 @@ async def _issue_session_tokens(
 ) -> dict[str, Any]:
     # FR-007: Enforce single-principal exclusivity
     if sum([staff is not None, passenger is not None, (checkout_ref is not None or guest_booking_id is not None)]) != 1:
-        raise unprocessable("PRINCIPAL_CONFLICT", "Session must bind exactly one principal (FR-007)")
+        raise unprocessable("PRINCIPAL_CONFLICT", "Session must bind exactly one principal")
 
     now = utc_now()
     sess_id = uuid.uuid4()
@@ -147,7 +147,7 @@ async def auth_login(
         ).scalar_one_or_none()
         if staff:
             if not staff.enabled:
-                raise forbidden("ACCOUNT_DISABLED", "Staff account is disabled (FR-003)")
+                raise forbidden("ACCOUNT_DISABLED", "Staff account is disabled")
             if staff.locked_until and (ensure_utc(staff.locked_until) or now) > now:
                 raise forbidden("ACCOUNT_LOCKED", "Account temporarily locked due to failed sign-in attempts")
             if not verify_password(password, staff.password_hash):

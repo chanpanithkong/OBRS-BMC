@@ -194,13 +194,13 @@ async def commit_item_cancellation(
         await db.execute(select(Ticket).where(Ticket.item_id == item.id).with_for_update())
     ).scalars().all()
     if any(t.status == "boarded" for t in tkts):
-        raise conflict("ALREADY_BOARDED", "Cannot voluntarily cancel a boarded entitlement (FR-089)")
+        raise conflict("ALREADY_BOARDED", "Cannot voluntarily cancel a boarded entitlement")
     if item.item_state == "cancelled":
         raise conflict("INVALID_STATE", "Booking item is already cancelled")
 
     calc = await _compute_cancellation_quote(db, item, eff_now)
     if not calc["eligible"] and not payload.get("supervisor_override"):
-        raise conflict("CUTOFF_PASSED", "Cancellation cutoff at boarding stop has passed (FR-087)")
+        raise conflict("CUTOFF_PASSED", "Cancellation cutoff at boarding stop has passed")
 
     cn.penalty = Decimal(calc["penalty"])
     cn.state_code = "committed"
@@ -470,7 +470,7 @@ async def request_refund(
             )
         ).scalar_one_or_none()
         if dup_cn_rf:
-            raise conflict("DUPLICATE_ITEM_REFUND", "An active refund already exists for this cancelled item (AC-093)")
+            raise conflict("DUPLICATE_ITEM_REFUND", "An active refund already exists for this cancelled item")
         item = (await db.execute(select(BookingItem).where(BookingItem.id == cn.item_id))).scalar_one()
         computed_amt = max(item.fare - cn.penalty, Decimal("0.00")).quantize(Decimal("0.01"))
         req_amt = Decimal(str(payload.get("amount") or computed_amt)).quantize(Decimal("0.01"))
@@ -553,7 +553,7 @@ async def approve_refund(
         )
     ).scalars().all()
     if sum((r.amount for r in other_approved), Decimal("0")) + rf.amount > stl.amount:
-        raise conflict("REFUND_CEILING_EXCEEDED", "Cumulative refunds exceed captured settlement (FR-093)")
+        raise conflict("REFUND_CEILING_EXCEEDED", "Cumulative refunds exceed captured settlement")
 
     rf.approved_by = ctx.staff.id if ctx.staff else None
     transition_doc_status(rf, "approved")
@@ -583,7 +583,7 @@ async def submit_refund(
         raise not_found("REFUND_NOT_FOUND", "Refund not found")
     assert_row_version(rf, payload.get("row_version"))
     if rf.status != "approved":
-        raise conflict("INVALID_STATE", "Refund must be approved before submission (SEC-14)")
+        raise conflict("INVALID_STATE", "Refund must be approved before submission")
 
     transition_doc_status(rf, "submitted")
     rf.provider_ref = f"PSP-RFD-{rf.doc_number}"
@@ -644,9 +644,9 @@ async def generate_stop_manifest(
                 )
             ).scalars().first()
         if not dev or dev.revoked or (ensure_utc(dev.expires_at) or eff_now) <= eff_now:
-            raise forbidden("DEVICE_REVOKED_OR_EXPIRED", "Scanner device access is revoked or expired (FR-098)")
+            raise forbidden("DEVICE_REVOKED_OR_EXPIRED", "Scanner device access is revoked or expired")
         if dev.trip_id != trip_id:
-            raise forbidden("WRONG_TRIP_SCOPE", "Device is restricted to its assigned departure (FR-097)")
+            raise forbidden("WRONG_TRIP_SCOPE", "Device is restricted to its assigned departure")
 
     call = (
         await db.execute(select(StopCall).where(StopCall.id == call_id, StopCall.tenant_id == ctx.tenant_id))
@@ -745,9 +745,9 @@ async def board_ticket_scan(
         )
     ).scalar_one_or_none()
     if not dev or dev.revoked or (ensure_utc(dev.expires_at) or eff_now) <= eff_now:
-        raise forbidden("DEVICE_REVOKED_OR_EXPIRED", "Scanner device is revoked or shift expired (FR-097, FR-098)")
+        raise forbidden("DEVICE_REVOKED_OR_EXPIRED", "Scanner device is revoked or shift expired")
     if dev.trip_id != trip_id:
-        raise forbidden("DEVICE_TRIP_MISMATCH", "Scanner device is not assigned to this departure (FR-097)")
+        raise forbidden("DEVICE_TRIP_MISMATCH", "Scanner device is not assigned to this departure")
 
     # Resolve ticket via opaque credential OR ticket_id
     opaque_token = payload.get("opaque_credential") or payload.get("token")
@@ -821,7 +821,7 @@ async def board_ticket_scan(
     if tkt.status == "boarded":
         _record_denial("ALREADY_BOARDED")
         await db.commit()
-        raise conflict("ALREADY_BOARDED", "Ticket has already been boarded (FR-099)")
+        raise conflict("ALREADY_BOARDED", "Ticket has already been boarded")
 
     transition_doc_status(tkt, "boarded")
     sc_ok = Scan(
@@ -866,7 +866,7 @@ async def manual_boarding_correction(
 ) -> dict[str, Any]:
     """API-BRD-018 (FR-101, FR-102, FR-103): Record supervisor manual correction preserving initial scan."""
     if ctx.role_code not in ("SUP", "SYS"):
-        raise forbidden("SUPERVISOR_REQUIRED", "Manual boarding corrections require a Station Supervisor (FR-101)")
+        raise forbidden("SUPERVISOR_REQUIRED", "Manual boarding corrections require a Station Supervisor")
     reason = str(payload.get("reason") or payload.get("reason_code") or "").strip()
     if not reason:
         raise unprocessable("REASON_REQUIRED", "Supervisor reason is mandatory for manual boarding corrections")
@@ -909,7 +909,7 @@ async def reconcile_offline_manifest(
 ) -> dict[str, Any]:
     """FR-103 / AC-103: Reconcile offline supervised manual admissions; flag duplicate entries as review exceptions."""
     if ctx.role_code not in ("SUP", "SYS"):
-        raise forbidden("SUPERVISOR_REQUIRED", "Offline outage reconciliation requires a Station Supervisor (FR-103)")
+        raise forbidden("SUPERVISOR_REQUIRED", "Offline outage reconciliation requires a Station Supervisor")
     mf = (
         await db.execute(select(Manifest).where(Manifest.id == id, Manifest.tenant_id == ctx.tenant_id))
     ).scalar_one_or_none()
@@ -1213,14 +1213,14 @@ async def accept_or_decline_reaccommodation(
     # FR-108 / AC-108: Replacement cannot confirm until its seat hold is secured!
     hold_id_raw = payload.get("new_hold_id")
     if not hold_id_raw:
-        raise conflict("HOLD_REQUIRED", "Proposed replacement cannot confirm until replacement seats are held (FR-108)")
+        raise conflict("HOLD_REQUIRED", "Proposed replacement cannot confirm until replacement seats are held")
     new_hold = (
         await db.execute(
             select(Hold).where(Hold.id == uuid.UUID(str(hold_id_raw)), Hold.tenant_id == ctx.tenant_id).with_for_update()
         )
     ).scalar_one_or_none()
     if not new_hold or new_hold.status != "active" or (ensure_utc(new_hold.expires_at) or eff_now) <= eff_now:
-        raise conflict("HOLD_NOT_SECURED", "Replacement seat hold is not active (FR-108)")
+        raise conflict("HOLD_NOT_SECURED", "Replacement seat hold is not active")
 
     hi = (await db.execute(select(HoldItem).where(HoldItem.hold_id == new_hold.id))).scalars().first()
     if not hi:

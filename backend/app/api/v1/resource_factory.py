@@ -186,7 +186,7 @@ async def _validate_domain_rules_on_write(
     if slug == "distances":
         dkm = Decimal(str(payload.get("distance_km", existing.distance_km if existing else "0")))
         if dkm <= Decimal("0"):
-            raise unprocessable("NONPOSITIVE_DISTANCE", "Leg distance_km must be > 0 (FR-016)")
+            raise unprocessable("NONPOSITIVE_DISTANCE", "Leg distance_km must be > 0")
 
     elif slug == "stop-calls" and existing is None:
         st_id = uuid.UUID(str(payload["station_id"]))
@@ -196,7 +196,7 @@ async def _validate_domain_rules_on_write(
         if not st:
             raise unprocessable("INVALID_STATION", "Station not found in operator tenant")
         if st.retired:
-            raise conflict("STATION_RETIRED", "Retired stations cannot be added to new routes (FR-010)")
+            raise conflict("STATION_RETIRED", "Retired stations cannot be added to new routes")
 
     elif slug == "vehicles":
         lay_id = uuid.UUID(str(payload.get("layout_id") or (existing.layout_id if existing else "")))
@@ -221,7 +221,7 @@ async def _validate_domain_rules_on_write(
             vf = vf_raw if isinstance(vf_raw, date) else date.fromisoformat(str(vf_raw)[:10])
             vt = vt_raw if isinstance(vt_raw, date) else date.fromisoformat(str(vt_raw)[:10])
             if vt < vf:
-                raise unprocessable("INVALID_DATE_RANGE", "Calendar valid_to cannot be before valid_from (FR-026)")
+                raise unprocessable("INVALID_DATE_RANGE", "Calendar valid_to cannot be before valid_from")
 
     elif slug == "trip-calls":
         arr_raw = payload.get("arrival_at", existing.arrival_at if existing else None)
@@ -243,7 +243,7 @@ async def _validate_domain_rules_on_write(
                 await db.execute(select(Vehicle).where(Vehicle.id == veh_id, Vehicle.tenant_id == tid))
             ).scalar_one_or_none()
             if not veh or not veh.available:
-                raise conflict("VEHICLE_UNAVAILABLE", "Unavailable vehicles cannot be newly assigned (FR-022)")
+                raise conflict("VEHICLE_UNAVAILABLE", "Unavailable vehicles cannot be newly assigned")
 
     elif slug == "fare-rules" and existing is None:
         # FR-036: Reject competing equally specific rules with identical priority and valid_from
@@ -291,7 +291,7 @@ async def _validate_domain_rules_on_write(
             )
         ).scalar_one_or_none()
         if overlap:
-            raise conflict("SHIFT_ALREADY_OPEN", "Overlapping open till shift in same currency is prohibited (FR-112)")
+            raise conflict("SHIFT_ALREADY_OPEN", "Overlapping open till shift in same currency is prohibited")
 
 
 async def _apply_post_create_effects(

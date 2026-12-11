@@ -109,7 +109,7 @@ async def correlation_security_and_rate_limit_middleware(request: Request, call_
                 content={
                     "error": {
                         "code": "RATE_LIMITED",
-                        "message": "Rate limit exceeded for protected endpoint (SEC-27)",
+                        "message": "Rate limit exceeded for protected endpoint",
                         "details": {"limit_per_minute": settings.RATE_LIMIT_PER_MINUTE},
                     },
                     "detail": "Rate limit exceeded",

@@ -91,7 +91,7 @@ services:
       MINIO_PUBLIC_ENDPOINT: http://localhost:9000
       PG_BACKUP_DIR: /backups
       LOCAL_STORAGE_DIR: /data/artifacts
-      CORS_ORIGINS: http://localhost:3000,http://localhost:8080
+      CORS_ORIGINS: http://localhost:3000,http://localhost:3001,http://localhost:8080,http://localhost:8081
       ENVIRONMENT: development
       AUTO_SEED: "true"
     volumes:
@@ -124,8 +124,8 @@ services:
     volumes:
       - artifacts:/data/artifacts
 
-  frontend:
-    build: ./frontend
+  frontend_web:
+    build: ./frontend-web
     restart: unless-stopped
     depends_on:
       - backend
@@ -134,16 +134,28 @@ services:
     ports:
       - "3000:3000"
 
+  frontend_admin:
+    build: ./frontend-admin
+    restart: unless-stopped
+    depends_on:
+      - backend
+    environment:
+      BACKEND_INTERNAL_URL: http://backend:8000
+    ports:
+      - "3001:3001"
+
   nginx:
     image: nginx:1.25-alpine
     restart: unless-stopped
     depends_on:
-      - frontend
+      - frontend_web
+      - frontend_admin
       - backend
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
     ports:
       - "8080:80"
+      - "8081:81"
 
 volumes:
   pgdata: {}

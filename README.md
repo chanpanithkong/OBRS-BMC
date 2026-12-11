@@ -1,68 +1,78 @@
 # ICT BMC Online Bus Reservation System (OBRS v1.0)
 
-Enterprise multi-operator intercity bus reservation, public express storefront, segment-level seat inventory, counter POS, QR gate boarding, disruption reaccommodation, cash-shift accounting, and bilingual (`English` / `Khmer`) web platform built end-to-end from the ISO/IEC/IEEE 29148 Software Requirements Specification (`docs/ICT_BMC_Online_Bus_Reservation_System_SRS_v1.0.docx`).
+Enterprise multi-operator intercity bus reservation platform physically separated into two standalone Next.js 15 applications — a public **Passenger Web App** (`frontend-web/`) and an internal **Operator & Staff Admin Console** (`frontend-admin/`) — sharing a unified FastAPI + PostgreSQL 16 + Redis 7 + MinIO S3 backend.
 
 ---
 
-## 1. SRS Coverage & Architecture Overview
+## 1. Separated Production Architecture
 
-| Dimension | Specification Target | Implemented |
-| --- | --- | --- |
-| Domain Modules (`M01`–`M15`) | 15 | **15 / 15** |
-| Functional Requirements (`FR-001`–`FR-128`) | 128 | **128 / 128** |
-| Business Rules (`BR-*`) & Acceptance Criteria (`AC-*`) | 30 / 203 | **30 / 203** |
-| Security (`SEC-01`–`SEC-30`), NFR (`NFR-01`–`NFR-45`), Localization (`LOC-01`–`LOC-04`) | 79 | **79 / 79** |
-| PostgreSQL Relational Tables & Columns | 60 tables / 315 domain cols | **66 tables** (60 SRS + 6 support, PostgreSQL RLS enabled, 1-year realistic operational dataset) |
-| REST API v1 Endpoints (`API-*`) | 294 | **325 OpenAPI routes** (**294 / 294** SRS + dashboard, RBAC, 2FA, attachments, health & backup) |
-| UI Screens (`UI-*`) | 69 | **69 / 69** SRS routes + Public Express Storefront (`/`), Executive Dashboard (`/dashboard`), Reports (`/reports`), and Settings (`/settings`) |
-| Enterprise Reports (`RPT-01`–`RPT-15`) | 15 | **15 / 15** (Cutoff JSON + `.xlsx` + A4 PDF + Double-Entry Trial Balance) |
-| Bilingual Localization (`EN` / `KM`) | `0` missing keys | **1,219 Khmer keys** (`0` missing, `0` unwrapped strings) |
-
-### Technology Stack
-- **Backend & Worker**: Python 3.11, FastAPI, Async SQLAlchemy 2.0, PostgreSQL 16 (`asyncpg`), Alembic, Redis 7 job coordination (`app.worker`), Argon2id, JWT + refresh-token family rotation, RFC 6238 TOTP 2FA, 6-digit Email & SMS OTP checkout/retrieval verification, configurable PSP/SMTP/SMS gateways (`gateway_service.py`) with automatic local outbox fallback, `fpdf2` + `segno` (A4 Boarding Pass PDF with Khmer OS / Noto Khmer Unicode fonts, 80mm thermal receipts, opaque non-PII QR codes), and `openpyxl` (`.xlsx` exports).
-- **Storage & Backups**: Private MinIO/S3 object storage with binary magic-byte header validation (`.jpg`, `.png`, `.webp`, `.pdf`) and 15-minute (`900s`) AWS SigV4 presigned URLs; automated `pg_backup` daily compressed `pg_dump` sidecar with 14-day retention mounted into `/backups`.
-- **Frontend**: Next.js 15 App Router (`output: "standalone"`), TypeScript, Tailwind CSS semantic light/dark design tokens, public express storefront (`/`) with one-way & round-trip search and live Flash Deals, custom portal `<Select>` (zero native OS `<select>` popups), `Ctrl+K` command palette, `BranchSwitcher`, `<50ms` HID keyboard-wedge barcode/QR scanner hook (`useBarcodeScanner`), and 3-view cross-role RBAC Matrix.
-- **Reverse Proxy**: Nginx (`nginx/nginx.conf` for HTTP `:8080` local stack; `nginx/nginx.tls.conf` for production TLS 1.3/1.2 + HSTS).
+| Application | Directory | Direct Port | Nginx Proxy | Target Users & Scope |
+| --- | --- | --- | --- | --- |
+| **Passenger Web App** | `frontend-web/` | `:3000` | `http://localhost:8080` (`obrs.example.kh`) | Public travelers & registered passengers (`/`, `/search`, `/seats`, `/checkout/*`, `/ticket`, `/my-trips/*`, `/account`, `/login`). Includes `PassengerShell`, 5-step booking funnel bar, 6-digit Email/SMS OTP verification, and **zero** staff/admin bundles. |
+| **Operator Admin Console** | `frontend-admin/` | `:3001` | `http://localhost:8081` (`ops.obrs.example.kh`) | Authorized operator staff across 11 staff roles (`/login` with TOTP 2FA, `/dashboard`, all 60 `/ops/[resource]` workspaces, `/reports` + Double-Entry Journal, `/settings` + 3-View RBAC Matrix, `/account`). Enforces strict staff-only auth guard and sticky `100vh` sidebar. |
+| **Unified Backend & Worker** | `backend/` | `:8000` | `/api/v1/*`, `/health/*` | FastAPI modular monolith (325 OpenAPI routes, 173 RBAC permissions, 66 PostgreSQL RLS tables, `app.worker` hold-expiry & outbox sweeper, Khmer Unicode PDF/QR/Excel generators). |
 
 ---
 
-## 2. Quickstart (Docker Compose)
+## 2. Quickstart (Docker Compose — 9-Service Stack)
 
 ```powershell
 docker compose up -d --build
 docker compose ps
 ```
 
-### Live Services & Endpoints
-- **Public Express Storefront (Nginx)**: `http://localhost:8080` (Khmer route prefix supported: `http://localhost:8080/km/search`)
-- **Executive Operations Dashboard**: `http://localhost:8080/dashboard`
-- **Next.js Direct Frontend**: `http://localhost:3000`
+### Live Endpoints
+- **Passenger Web App (Nginx)**: `http://localhost:8080` (Khmer route prefix: `http://localhost:8080/km/search`)
+- **Operator & Staff Admin Console (Nginx)**: `http://localhost:8081`
+- **Passenger Web Direct (Next.js)**: `http://localhost:3000`
+- **Operator Admin Direct (Next.js)**: `http://localhost:3001`
 - **FastAPI OpenAPI Swagger UI**: `http://localhost:8000/docs`
 - **Readiness Health Probe**: `http://localhost:8080/health/ready`
 - **MinIO Console**: `http://localhost:9001` (`minioadmin` / `minioadmin123`)
 
+### Local Development (Without Docker)
+```powershell
+# 1. Backend API (:8000)
+cd backend
+python -m alembic upgrade head
+uvicorn app.main:app --reload --port 8000
+
+# 2. Passenger Web App (:3000)
+pnpm --dir frontend-web install
+pnpm --dir frontend-web dev
+
+# 3. Operator Admin Console (:3001)
+pnpm --dir frontend-admin install
+pnpm --dir frontend-admin dev
+```
+
 ---
 
-## 3. Seeded Demo Accounts & 1-Year Operational Dataset
+## 3. Seeded Accounts & 1-Year Operational Dataset
 
-On startup (`AUTO_SEED="true"`), `seed.py` populates idempotent baseline master data plus 12 months of realistic historical trips, multi-corridor routes, counter cash shifts, settlements, boarding scans, incidents, and audit events.
+On startup (`AUTO_SEED="true"`), `seed.py` populates idempotent master data plus 12 months of realistic historical trips, multi-corridor routes, counter cash shifts, settlements, boarding scans, incidents, and audit events.
 
 All seeded accounts use password **`Obrs@2026!`** on primary operator **`PP01`** (plus isolated secondary tenant **`SR02`** via `admin@sr02.obrs.kh`):
 
+### Operator Admin Console Accounts (`http://localhost:8081/login`)
 | Role Code | Role Name | Email | MFA (`TOTP`) |
 | --- | --- | --- | --- |
-| `ADM` | Operator Admin | `admin@pp01.obrs.kh` | Enabled (`JBSWY3DPEHPK3PXP`) |
+| `SYS` | Operations Director | `director@pp01.obrs.kh` | Enabled (`JBSWY3DPEHPK3PXP`) |
+| `ADM` | Operator Administrator | `admin@pp01.obrs.kh` | Enabled (`JBSWY3DPEHPK3PXP`) |
 | `SUP` | Station Supervisor | `supervisor@pp01.obrs.kh` | Enabled (`JBSWY3DPEHPK3PXP`) |
 | `FIN` | Finance Officer | `finance@pp01.obrs.kh` | Enabled (`JBSWY3DPEHPK3PXP`) |
-| `DIR` | Managing Director | `director@pp01.obrs.kh` | Enabled (`JBSWY3DPEHPK3PXP`) |
-| `PLN` | Network & Schedule Planner | `planner@pp01.obrs.kh` | Standard |
-| `PRC` | Pricing & Inventory Manager | `pricing@pp01.obrs.kh` | Standard |
-| `AGT` | Counter Sales Agent | `agent@pp01.obrs.kh` | Standard |
-| `CRW` | Gate & Boarding Crew | `crew@pp01.obrs.kh` | Standard |
-| `DSP` | Operations Dispatcher | `dispatch@pp01.obrs.kh` | Standard |
-| `SUPP` | Customer Support | `support@pp01.obrs.kh` | Standard |
+| `PLAN` | Service Planner | `planner@pp01.obrs.kh` | Standard |
+| `PRICE` | Pricing Manager | `pricing@pp01.obrs.kh` | Standard |
+| `AGENT` | Counter Sales Agent | `agent@pp01.obrs.kh` | Standard |
+| `CREW` | Boarding Crew | `crew@pp01.obrs.kh` | Standard |
+| `DISP` | Operations Dispatcher | `dispatch@pp01.obrs.kh` | Standard |
+| `CARE` | Customer Support | `support@pp01.obrs.kh` | Standard |
 | `AUD` | Internal Auditor | `auditor@pp01.obrs.kh` | Standard |
-| `PAX` | Registered Passenger | `passenger@pp01.obrs.kh` | Standard |
+
+### Passenger Web App Account (`http://localhost:8080/login`)
+| Role Code | Role Name | Email | Portal |
+| --- | --- | --- | --- |
+| `PAX` | Registered Passenger (Sok Dara) | `passenger@pp01.obrs.kh` | Passenger Web App (`:8080` / `:3000`) |
 
 ---
 
@@ -86,17 +96,16 @@ python -m alembic history
 python -m pytest -v
 ```
 
-### Frontend Type Check & Khmer Locale Audit
+### Frontend Type Checks & Khmer Locale Audits (1,318 Keys, `0` Missing)
 ```powershell
-pnpm --dir frontend exec tsc --noEmit
-node "<path-to-audit_locales.mjs>" frontend/src frontend/src/lib/locales/km.json
+pnpm --dir frontend-web exec tsc --noEmit
+pnpm --dir frontend-admin exec tsc --noEmit
+node "<path-to-audit_locales.mjs>" frontend-web/src frontend-web/src/lib/locales/km.json
+node "<path-to-audit_locales.mjs>" frontend-admin/src frontend-admin/src/lib/locales/km.json
 ```
 
-### Database Backup Verification & Restore (`NFR-42`, `SEC-30`)
+### Database Backup Verification & Restore
 ```powershell
-# Inspect automated daily pg_dump archives
 docker compose exec backend ls -lh /backups
-
-# Restore a compressed custom-format dump into an isolated database
 docker compose exec -T postgres sh -c "gunzip -c /backups/prod_YYYYMMDD_HHMMSS.dump.gz | pg_restore -U obrs -d obrs --clean --if-exists"
 ```

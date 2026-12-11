@@ -105,9 +105,9 @@ async def resolve_call_ordinals(
     if c_from.ordinal >= c_to.ordinal:
         raise unprocessable("INVALID_STOP_ORDER", "Destination occurrence must follow pickup occurrence")
     if not c_from.pickup:
-        raise unprocessable("PICKUP_NOT_ALLOWED", "Selected origin occurrence is drop-off only (FR-014)")
+        raise unprocessable("PICKUP_NOT_ALLOWED", "Selected origin occurrence is drop-off only")
     if not c_to.dropoff:
-        raise unprocessable("DROPOFF_NOT_ALLOWED", "Selected destination occurrence is pickup only (FR-014)")
+        raise unprocessable("DROPOFF_NOT_ALLOWED", "Selected destination occurrence is pickup only")
     # Consecutive leg numbers consumed by [c_from.ordinal, c_to.ordinal)
     # Using index positions 1..N-1 among ordered calls so any ordinal numbering stays contiguous
     idx_map = {c.id: i + 1 for i, c in enumerate(calls)}
@@ -152,13 +152,13 @@ async def publish_trip_service(
         transition_doc_status(trip, "published")
 
     if not trip.vehicle_id:
-        raise unprocessable("MISSING_VEHICLE", "Cannot publish a departure without an assigned vehicle (FR-029)")
+        raise unprocessable("MISSING_VEHICLE", "Cannot publish a departure without an assigned vehicle")
 
     veh = (
         await db.execute(select(Vehicle).where(Vehicle.id == trip.vehicle_id, Vehicle.tenant_id == tenant_id))
     ).scalar_one_or_none()
     if not veh or not veh.available:
-        raise conflict("VEHICLE_UNAVAILABLE", "Assigned vehicle is unavailable (FR-022)")
+        raise conflict("VEHICLE_UNAVAILABLE", "Assigned vehicle is unavailable")
 
     layout = (
         await db.execute(select(Layout).where(Layout.id == trip.layout_id, Layout.tenant_id == tenant_id))
@@ -214,7 +214,7 @@ async def publish_trip_service(
             )
         ).scalar_one_or_none()
         if dist is not None and dist.distance_km <= Decimal("0"):
-            raise unprocessable("NONPOSITIVE_DISTANCE", "Route leg distance must be strictly positive (FR-016)")
+            raise unprocessable("NONPOSITIVE_DISTANCE", "Route leg distance must be strictly positive")
 
     tcs_by_call = {
         tc.call_id: tc
@@ -401,7 +401,7 @@ async def create_price_quote(
         if (ensure_utc(promo.valid_to) or eff_now) <= eff_now:
             raise conflict("PROMO_EXPIRED", "Promotion has expired")
         if promo.redeemed_count + traveler_count > promo.max_uses:
-            raise conflict("PROMO_CEILING_EXCEEDED", "Promotion redemption ceiling reached (FR-038)")
+            raise conflict("PROMO_CEILING_EXCEEDED", "Promotion redemption ceiling reached")
         unit_discount = min(Decimal(str(promo.discount)).quantize(Decimal("0.01")), unit_fare)
         applied_promo = promo
 
@@ -541,7 +541,7 @@ async def acquire_seat_hold(
     if not quote or quote.trip_id != trip.id:
         raise unprocessable("INVALID_QUOTE", "Quote does not match selected departure")
     if (ensure_utc(quote.expires_at) or eff_now) <= eff_now:
-        raise conflict("QUOTE_EXPIRED", "Quote has expired; please accept a refreshed quote (FR-043)")
+        raise conflict("QUOTE_EXPIRED", "Quote has expired; please accept a refreshed quote")
 
     if not selections:
         raise unprocessable("EMPTY_SELECTION", "At least one seat must be selected")
@@ -971,7 +971,7 @@ async def create_pending_booking(
         )
 
     if channel in ("web", "mobile") and account_id is None and not (contact_input and contact_input.get("contact_value")):
-        raise unprocessable("GUEST_CONTACT_REQUIRED", "Reachable service contact is required for guest bookings (FR-056)")
+        raise unprocessable("GUEST_CONTACT_REQUIRED", "Reachable service contact is required for guest bookings")
 
     pnr = await generate_unique_pnr(db, tenant_id)
     doc_no = await next_document_number(db, tenant_id, "BKG", eff_now.year)
@@ -1150,7 +1150,7 @@ async def finalize_booking_confirmation(
         ).scalar_one_or_none()
         if promo:
             if promo.redeemed_count + pax_count > promo.max_uses:
-                raise conflict("PROMO_CEILING_EXCEEDED", "Promotion redemption ceiling reached at commit (FR-038)")
+                raise conflict("PROMO_CEILING_EXCEEDED", "Promotion redemption ceiling reached at commit")
             promo.redeemed_count += pax_count
             promo.row_version += 1
 
