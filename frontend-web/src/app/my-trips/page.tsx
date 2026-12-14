@@ -20,7 +20,7 @@ import { apiFetch, downloadFile, formatMoney } from "@/lib/api";
 function ManageBookingContent() {
   const router = useRouter();
   const sp = useSearchParams();
-  const { authenticated, tr, trStatus, applyAuthResponse } = useAuth();
+  const { authenticated, locale, tr, trStatus, applyAuthResponse } = useAuth();
 
   const [pnrInput, setPnrInput] = useState(sp.get("pnr") || "");
   const [contactInput, setContactInput] = useState("passenger@pp01.obrs.kh");
@@ -254,7 +254,10 @@ function ManageBookingContent() {
                               variant="outline"
                               size="sm"
                               onClick={() =>
-                                downloadFile(`/artifacts/${art.id}/pdf`, `${tkt.serial}_rev${tkt.revision}.pdf`)
+                                downloadFile(
+                                  `/artifacts/${art.id}/pdf?locale=${locale}`,
+                                  `${tkt.serial}_rev${tkt.revision}.pdf`
+                                )
                               }
                             >
                               <Download className="h-3.5 w-3.5" />

@@ -8,9 +8,9 @@ Enterprise multi-operator intercity bus reservation platform physically separate
 
 | Application | Directory | Direct Port | Nginx Proxy | Target Users & Scope |
 | --- | --- | --- | --- | --- |
-| **Passenger Web App** | `frontend-web/` | `:3000` | `http://localhost:8080` (`obrs.example.kh`) | Public travelers & registered passengers (`/`, `/search`, `/seats`, `/checkout/*`, `/ticket`, `/my-trips/*`, `/account`, `/login`). Includes `PassengerShell`, 5-step booking funnel bar, 6-digit Email/SMS OTP verification, and **zero** staff/admin bundles. |
-| **Operator Admin Console** | `frontend-admin/` | `:3001` | `http://localhost:8081` (`ops.obrs.example.kh`) | Authorized operator staff across 11 staff roles (`/login` with TOTP 2FA, `/dashboard`, all 60 `/ops/[resource]` workspaces, `/reports` + Double-Entry Journal, `/settings` + 3-View RBAC Matrix, `/account`). Enforces strict staff-only auth guard and sticky `100vh` sidebar. |
-| **Unified Backend & Worker** | `backend/` | `:8000` | `/api/v1/*`, `/health/*` | FastAPI modular monolith (325 OpenAPI routes, 173 RBAC permissions, 66 PostgreSQL RLS tables, `app.worker` hold-expiry & outbox sweeper, Khmer Unicode PDF/QR/Excel generators). |
+| **Passenger Web App** | `frontend-web/` | `:3000` | `http://localhost:8080` (`obrs.example.kh`) | Public travelers & registered passengers (`/`, `/search`, `/seats`, `/checkout/*`, `/ticket`, `/my-trips/*`, `/account`, `/login`). Includes `PassengerShell`, 5-step booking funnel bar, 6-digit Email/SMS OTP verification, SVG country flag dropdown (`en` / `km` / `zh`), page-refresh shimmer skeletons, and **zero** staff/admin bundles. |
+| **Operator Admin Console** | `frontend-admin/` | `:3001` | `http://localhost:8081` (`ops.obrs.example.kh`) | Authorized operator staff across 11 staff roles (`/login` with TOTP 2FA, `/dashboard`, all 60 `/ops/[resource]` workspaces, `/reports` + Double-Entry Journal, `/settings` + 3-View RBAC Matrix, `/account`). Enforces strict staff-only auth guard, sticky `100vh` sidebar with preserved scroll, SVG country flag dropdown (`en` / `km` / `zh`), and shimmer skeletons. |
+| **Unified Backend & Worker** | `backend/` | `:8000` | `/api/v1/*`, `/health/*` | FastAPI modular monolith (325 OpenAPI routes, 173 RBAC permissions, 66 PostgreSQL RLS tables, `app.worker` hold-expiry & outbox sweeper, trilingual `EN`/`KM`/`ZH` Unicode PDF/QR/Excel generators). |
 
 ---
 
@@ -22,8 +22,8 @@ docker compose ps
 ```
 
 ### Live Endpoints
-- **Passenger Web App (Nginx)**: `http://localhost:8080` (Khmer route prefix: `http://localhost:8080/km/search`)
-- **Operator & Staff Admin Console (Nginx)**: `http://localhost:8081`
+- **Passenger Web App (Nginx)**: `http://localhost:8080` (Locale route prefixes: `/en/*`, `/km/*`, `/zh/*`, e.g. `http://localhost:8080/zh/search`)
+- **Operator & Staff Admin Console (Nginx)**: `http://localhost:8081` (Locale route prefixes: `/en/*`, `/km/*`, `/zh/*`)
 - **Passenger Web Direct (Next.js)**: `http://localhost:3000`
 - **Operator Admin Direct (Next.js)**: `http://localhost:3001`
 - **FastAPI OpenAPI Swagger UI**: `http://localhost:8000/docs`
@@ -96,12 +96,14 @@ python -m alembic history
 python -m pytest -v
 ```
 
-### Frontend Type Checks & Khmer Locale Audits (1,318 Keys, `0` Missing)
+### Frontend Type Checks & Trilingual Locale Audits (`EN` / `KM` 1,321 Keys / `ZH` 1,349 Keys — `0` Missing)
 ```powershell
 pnpm --dir frontend-web exec tsc --noEmit
 pnpm --dir frontend-admin exec tsc --noEmit
 node "<path-to-audit_locales.mjs>" frontend-web/src frontend-web/src/lib/locales/km.json
+node "<path-to-audit_locales.mjs>" frontend-web/src frontend-web/src/lib/locales/zh.json
 node "<path-to-audit_locales.mjs>" frontend-admin/src frontend-admin/src/lib/locales/km.json
+node "<path-to-audit_locales.mjs>" frontend-admin/src frontend-admin/src/lib/locales/zh.json
 ```
 
 ### Database Backup Verification & Restore

@@ -12,7 +12,7 @@ import { apiFetch, downloadFile } from "@/lib/api";
 function MobileTicketContent() {
   const router = useRouter();
   const sp = useSearchParams();
-  const { authenticated, tr, trStatus } = useAuth();
+  const { authenticated, locale, tr, trStatus } = useAuth();
 
   const [booking, setBooking] = useState<any | null>(null);
   const [selectedTicketId, setSelectedTicketId] = useState(sp.get("ticket_id") || "");
@@ -205,7 +205,10 @@ function MobileTicketContent() {
                   variant="outline"
                   className="w-full"
                   onClick={() =>
-                    downloadFile(`/artifacts/${art.id}/pdf`, `${activeTicket.serial}_rev${activeTicket.revision}.pdf`)
+                    downloadFile(
+                      `/artifacts/${art.id}/pdf?locale=${locale}`,
+                      `${activeTicket.serial}_rev${activeTicket.revision}.pdf`
+                    )
                   }
                 >
                   <Download className="h-4 w-4" />

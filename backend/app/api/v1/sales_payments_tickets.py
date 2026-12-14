@@ -787,6 +787,7 @@ async def download_ticket_artifact(
 @router.get("/artifacts/{id}/pdf")
 async def stream_ticket_artifact_pdf(
     id: uuid.UUID,
+    locale: str | None = None,
     ctx: PrincipalContext = Depends(require_permission("tkt.artifacts:V")),
     db: AsyncSession = Depends(get_db),
 ) -> Response:
@@ -803,10 +804,14 @@ async def stream_ticket_artifact_pdf(
     if ctx.principal_type == "guest" and ctx.guest_booking_id != bkg.id:
         raise forbidden("OWNERSHIP_REQUIRED", "Guest grant is not scoped to this booking")
 
-    pdf_bytes = await get_private_object(art.object_key)
-    if not pdf_bytes:
-        pdf_bytes = render_ticket_pdf(art.snapshot, locale=art.locale)
-        await put_private_object(art.object_key, pdf_bytes, "application/pdf")
+    req_locale = locale if locale in ("en", "km", "zh") else None
+    if req_locale and req_locale != art.locale:
+        pdf_bytes = render_ticket_pdf(art.snapshot, locale=req_locale)
+    else:
+        pdf_bytes = await get_private_object(art.object_key)
+        if not pdf_bytes:
+            pdf_bytes = render_ticket_pdf(art.snapshot, locale=art.locale)
+            await put_private_object(art.object_key, pdf_bytes, "application/pdf")
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
