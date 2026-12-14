@@ -23,6 +23,7 @@ import {
   Maximize2,
   Menu,
   Moon,
+  PanelLeft,
   Plus,
   QrCode,
   Receipt,
@@ -41,7 +42,7 @@ import {
 import { AccentPreset, TextSizeScale, useAuth } from "@/components/auth-provider";
 import { LanguageFlagSwitcher } from "@/components/language-switcher";
 import { AdminLoginRefreshSkeleton, AdminShellRefreshSkeleton } from "@/components/skeletons";
-import { Badge, Modal, useDismissPopover } from "@/components/ui";
+import { Badge, Modal, Tooltip, useDismissPopover } from "@/components/ui";
 import { OPS_MODULE_GROUPS, OPS_RESOURCES } from "@/lib/ops-catalog";
 import { apiFetch } from "@/lib/api";
 
@@ -61,6 +62,20 @@ const MODULE_GROUP_ICONS: Record<string, React.ReactNode> = {
   OPS: <AlertTriangle className="h-4 w-4 shrink-0" />,
   FIN: <Wallet className="h-4 w-4 shrink-0" />,
   AUD: <FileBarChart2 className="h-4 w-4 shrink-0" />,
+};
+
+const ROLE_TITLES: Record<string, string> = {
+  SYS: "Operations Director",
+  ADM: "Operator Administrator",
+  SUP: "Station Supervisor",
+  FIN: "Finance Officer",
+  PLAN: "Service Planner",
+  PRICE: "Pricing Manager",
+  AGENT: "Counter Sales Agent",
+  CREW: "Boarding Crew",
+  DISP: "Operations Dispatcher",
+  CARE: "Customer Support",
+  AUD: "Internal Auditor",
 };
 
 export function AppShell({ children }: { children: React.ReactNode }) {
@@ -97,9 +112,28 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [bootReady, setBootReady] = useState(false);
 
   useEffect(() => {
+    try {
+      if (window.localStorage.getItem("obrs_admin_sidebar") === "collapsed") {
+        setSidebarCollapsed(true);
+      }
+    } catch {
+      // ignore
+    }
     const timer = window.setTimeout(() => setBootReady(true), 240);
     return () => window.clearTimeout(timer);
   }, []);
+
+  const toggleSidebar = () => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("obrs_admin_sidebar", next ? "collapsed" : "open");
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
 
   const showRefreshSkeleton = !bootReady || authLoading;
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({
@@ -277,12 +311,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       {/* Left Collapsible Sidebar — sticky 100vh on desktop so sidebar scroll stays independent of page scroll */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 flex h-screen shrink-0 flex-col border-r border-border bg-card transition-all lg:sticky lg:top-0 ${
-          sidebarCollapsed ? "w-20" : "w-72 xl:w-[300px]"
+        className={`fixed inset-y-0 left-0 z-50 flex h-screen shrink-0 flex-col border-r border-border bg-card transition-[width,transform] duration-200 lg:sticky lg:top-0 ${
+          sidebarCollapsed ? "w-[4.25rem]" : "w-72 xl:w-[300px]"
         } ${sidebarOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"}`}
       >
         {/* Brand Header (Single-Line) */}
-        <div className="flex h-16 flex-nowrap items-center justify-between border-b border-border px-4">
+        <div
+          className={`flex h-16 flex-nowrap items-center border-b border-border ${
+            sidebarCollapsed ? "justify-center px-2" : "justify-between px-4"
+          }`}
+        >
           <Link href="/dashboard" className="flex min-w-0 items-center gap-2.5 whitespace-nowrap">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-fg shadow-sm">
               <Bus className="h-5 w-5" />
@@ -364,7 +402,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           {/* Operational Module Groups (gated by can(module, "view")) */}
           {visibleModuleGroups.length > 0 && (
             <div>
-              {!sidebarCollapsed && (
+              {sidebarCollapsed ? (
+                <div className="mx-2 mb-2 h-px bg-border" />
+              ) : (
                 <p className="khmer-safe mb-2 px-2.5 text-[11px] font-semibold uppercase tracking-wider text-muted-fg">
                   {tr("Operations")}
                 </p>
@@ -375,32 +415,41 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   const isOpen = expandedGroups[grp.code] ?? isGroupActive;
                   return (
                     <div key={grp.code} className="rounded-xl">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setExpandedGroups((prev) => ({ ...prev, [grp.code]: !isOpen }))
-                        }
-                        title={sidebarCollapsed ? tr(grp.label) : undefined}
-                        className={`khmer-safe flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs font-semibold transition-colors ${
-                          isGroupActive
-                            ? "bg-accent text-primary"
-                            : "text-foreground hover:bg-card-hover"
-                        }`}
-                      >
-                        <span className="flex min-w-0 items-center gap-2.5">
-                          <span className={isGroupActive ? "text-primary" : "text-muted-fg"}>
-                            {MODULE_GROUP_ICONS[grp.code] || <Building2 className="h-4 w-4 shrink-0" />}
+                      <Tooltip content={sidebarCollapsed ? tr(grp.label) : undefined} side="right">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (sidebarCollapsed) {
+                              toggleSidebar();
+                              setExpandedGroups((prev) => ({ ...prev, [grp.code]: true }));
+                            } else {
+                              setExpandedGroups((prev) => ({ ...prev, [grp.code]: !isOpen }));
+                            }
+                          }}
+                          aria-label={tr(grp.label)}
+                          className={`khmer-safe flex w-full items-center rounded-lg px-2.5 py-2 text-left text-xs font-semibold transition-colors ${
+                            sidebarCollapsed ? "justify-center" : "justify-between"
+                          } ${
+                            isGroupActive
+                              ? "bg-accent text-primary"
+                              : "text-foreground hover:bg-card-hover"
+                          }`}
+                        >
+                          <span className="flex min-w-0 items-center gap-2.5">
+                            <span className={isGroupActive ? "text-primary" : "text-muted-fg"}>
+                              {MODULE_GROUP_ICONS[grp.code] || <Building2 className="h-4 w-4 shrink-0" />}
+                            </span>
+                            {!sidebarCollapsed && <span className="break-words leading-snug">{tr(grp.label)}</span>}
                           </span>
-                          {!sidebarCollapsed && <span className="break-words leading-snug">{tr(grp.label)}</span>}
-                        </span>
-                        {!sidebarCollapsed && (
-                          <ChevronRight
-                            className={`h-3.5 w-3.5 shrink-0 text-muted-fg transition-transform ${
-                              isOpen ? "rotate-90" : ""
-                            }`}
-                          />
-                        )}
-                      </button>
+                          {!sidebarCollapsed && (
+                            <ChevronRight
+                              className={`h-3.5 w-3.5 shrink-0 text-muted-fg transition-transform ${
+                                isOpen ? "rotate-90" : ""
+                              }`}
+                            />
+                          )}
+                        </button>
+                      </Tooltip>
                       {isOpen && !sidebarCollapsed && (
                         <div className="mt-0.5 ml-4 space-y-0.5 border-l border-border pl-2.5">
                           {grp.items.map((item) => {
@@ -430,23 +479,38 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           )}
         </nav>
 
-        {/* Sidebar Collapse Footer */}
-        <div className="hidden border-t border-border p-3 lg:block">
-          <button
-            type="button"
-            onClick={() => setSidebarCollapsed((c) => !c)}
-            className="khmer-safe flex w-full items-center justify-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-1.5 text-xs font-medium text-muted-fg hover:bg-card-hover hover:text-foreground"
-          >
-            {sidebarCollapsed ? "»" : tr("Collapse Sidebar")}
-          </button>
-        </div>
+        {/* GMS-Style Bottom Identity Card (User Name, Role & Active Station) */}
+        {!sidebarCollapsed && user && (
+          <div className="p-2.5 pt-1">
+            <div className="rounded-xl border border-border bg-muted/40 px-3 py-2.5 shadow-[0_1px_2px_0_rgb(0_0_0/0.04)]">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="khmer-safe min-w-0 truncate text-sm font-semibold text-foreground">
+                  {locale === "km" && user.full_name_km ? user.full_name_km : user.full_name || user.email}
+                </span>
+                <span className="khmer-safe ml-auto shrink-0 whitespace-nowrap rounded-md bg-accent px-1.5 py-0.5 text-[10.5px] font-medium text-primary">
+                  {tr(ROLE_TITLES[roleCode] || roleCode || "Staff")}
+                </span>
+              </div>
+              <div className="mt-2 flex items-baseline gap-2 border-t border-border pt-2 text-xs">
+                <span className="khmer-safe min-w-0 flex-1 truncate text-muted-fg">
+                  {locale === "km" && activeStation?.display_name_km
+                    ? activeStation.display_name_km
+                    : tr(activeStation?.display_name || "Phnom Penh Central Terminal")}
+                </span>
+                <span className="shrink-0 font-mono text-[10.5px] text-muted-fg">
+                  {activeStation?.code || "PP"}
+                </span>
+              </div>
+            </div>
+          </div>
+        )}
       </aside>
 
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Top Enterprise Single-Line Header */}
         <header className="sticky top-0 z-30 flex h-16 flex-nowrap items-center justify-between gap-3 border-b border-border bg-card/95 px-4 backdrop-blur-xs sm:px-6">
-          <div className="flex min-w-0 flex-nowrap items-center gap-3">
+          <div className="flex min-w-0 flex-nowrap items-center gap-2.5">
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
@@ -456,33 +520,50 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <Menu className="h-4 w-4" />
             </button>
 
+            {/* GMS-Style Desktop Collapse / Expand Sidebar Toggle beside Search */}
+            <Tooltip content={sidebarCollapsed ? tr("Expand Sidebar") : tr("Collapse Sidebar")} side="bottom">
+              <button
+                type="button"
+                onClick={toggleSidebar}
+                aria-label={sidebarCollapsed ? tr("Expand Sidebar") : tr("Collapse Sidebar")}
+                className="hidden h-8 w-8 shrink-0 cursor-pointer place-items-center rounded-lg text-muted-fg transition-colors hover:bg-accent hover:text-foreground lg:grid"
+              >
+                <PanelLeft className="h-4 w-4" />
+              </button>
+            </Tooltip>
+            <div className="hidden h-4 w-px shrink-0 bg-border lg:block" />
+
             {/* Ctrl+K Global Search Command Trigger */}
-            <button
-              type="button"
-              onClick={() => setCmdOpen(true)}
-              className="khmer-safe flex h-9 min-w-0 flex-nowrap items-center gap-2 rounded-xl border border-border bg-muted/40 px-3 text-xs text-muted-fg transition-colors hover:border-primary/40 hover:text-foreground sm:w-60 lg:w-64"
-            >
-              <Search className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate whitespace-nowrap">{tr("Search screens, PNRs...")}</span>
-              <kbd className="ml-auto hidden shrink-0 whitespace-nowrap rounded border border-border bg-card px-1.5 py-0.5 text-[10px] font-semibold text-muted-fg sm:inline-block">
-                Ctrl+K
-              </kbd>
-            </button>
+            <Tooltip content={`${tr("Command Palette")} (Ctrl+K)`} side="bottom">
+              <button
+                type="button"
+                onClick={() => setCmdOpen(true)}
+                className="khmer-safe flex h-9 min-w-0 flex-nowrap items-center gap-2 rounded-xl border border-border bg-muted/40 px-3 text-xs text-muted-fg transition-colors hover:border-primary/40 hover:text-foreground sm:w-60 lg:w-64"
+              >
+                <Search className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate whitespace-nowrap">{tr("Search screens, PNRs...")}</span>
+                <kbd className="ml-auto hidden shrink-0 whitespace-nowrap rounded border border-border bg-card px-1.5 py-0.5 text-[10px] font-semibold text-muted-fg sm:inline-block">
+                  Ctrl+K
+                </kbd>
+              </button>
+            </Tooltip>
           </div>
 
           <div className="flex shrink-0 flex-nowrap items-center gap-2 sm:gap-2.5">
             {/* Quick Create Popover */}
             {authenticated && principalType === "staff" && (
               <div className="relative">
-                <button
-                  ref={quickBtnRef}
-                  type="button"
-                  onClick={() => setQuickOpen((v) => !v)}
-                  className="khmer-safe inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-primary px-3 py-1.5 text-xs font-semibold text-primary-fg shadow-sm hover:opacity-90"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">{tr("Quick Create")}</span>
-                </button>
+                <Tooltip content={tr("Quick Create")} side="bottom">
+                  <button
+                    ref={quickBtnRef}
+                    type="button"
+                    onClick={() => setQuickOpen((v) => !v)}
+                    className="khmer-safe inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-primary px-3 py-1.5 text-xs font-semibold text-primary-fg shadow-sm hover:opacity-90"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">{tr("Quick Create")}</span>
+                  </button>
+                </Tooltip>
                 {quickOpen && (
                   <div
                     ref={quickMenuRef}
@@ -516,23 +597,25 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             {/* Custom Branch / Station Switcher Popover (Zero OS <select>) */}
             {stations.length > 0 && (
               <div className="relative">
-                <button
-                  ref={stationBtnRef}
-                  type="button"
-                  onClick={() => setStationOpen((v) => !v)}
-                  className="khmer-safe inline-flex h-9 shrink-0 flex-nowrap items-center gap-2 whitespace-nowrap rounded-full border border-border bg-card px-3 text-xs font-medium text-foreground transition-colors hover:border-primary/40"
-                >
-                  <Building2 className="h-3.5 w-3.5 shrink-0 text-primary" />
-                  <span className="shrink-0 rounded bg-accent px-1.5 py-0.5 text-[10px] font-bold text-primary">
-                    {activeStation?.code || "PP"}
-                  </span>
-                  <span className="hidden max-w-32 truncate whitespace-nowrap lg:inline">
-                    {locale === "km" && activeStation?.display_name_km
-                      ? activeStation.display_name_km
-                      : tr(activeStation?.display_name || "Phnom Penh")}
-                  </span>
-                  <ChevronDown className={`h-3.5 w-3.5 shrink-0 text-muted-fg transition-transform ${stationOpen ? "rotate-180" : ""}`} />
-                </button>
+                <Tooltip content={tr("Active Terminal Scope")} side="bottom">
+                  <button
+                    ref={stationBtnRef}
+                    type="button"
+                    onClick={() => setStationOpen((v) => !v)}
+                    className="khmer-safe inline-flex h-9 shrink-0 flex-nowrap items-center gap-2 whitespace-nowrap rounded-full border border-border bg-card px-3 text-xs font-medium text-foreground transition-colors hover:border-primary/40"
+                  >
+                    <Building2 className="h-3.5 w-3.5 shrink-0 text-primary" />
+                    <span className="shrink-0 rounded bg-accent px-1.5 py-0.5 text-[10px] font-bold text-primary">
+                      {activeStation?.code || "PP"}
+                    </span>
+                    <span className="hidden max-w-32 truncate whitespace-nowrap lg:inline">
+                      {locale === "km" && activeStation?.display_name_km
+                        ? activeStation.display_name_km
+                        : tr(activeStation?.display_name || "Phnom Penh")}
+                    </span>
+                    <ChevronDown className={`h-3.5 w-3.5 shrink-0 text-muted-fg transition-transform ${stationOpen ? "rotate-180" : ""}`} />
+                  </button>
+                </Tooltip>
                 {stationOpen && (
                   <div
                     ref={stationMenuRef}
@@ -579,9 +662,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             )}
 
             {/* Active Dual-Currency Exchange Rate Pill */}
-            <div className="hidden h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-info/25 bg-info-soft px-3 text-xs font-semibold text-info tabular-nums xl:inline-flex">
-              <span className="whitespace-nowrap">$1 = ៛{rateKhr.toLocaleString("en-US")}</span>
-            </div>
+            <Tooltip content={tr("Exchange Rate (KHR per USD)")} side="bottom">
+              <div className="hidden h-9 shrink-0 cursor-default items-center gap-1.5 whitespace-nowrap rounded-full border border-info/25 bg-info-soft px-3 text-xs font-semibold text-info tabular-nums xl:inline-flex">
+                <span className="whitespace-nowrap">$1 = ៛{rateKhr.toLocaleString("en-US")}</span>
+              </div>
+            </Tooltip>
 
             {/* EN / KM / ZH Country Flag Switcher */}
             <LanguageFlagSwitcher />
@@ -589,20 +674,25 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             {/* Notifications Dropdown */}
             {authenticated && (
               <div className="relative">
-                <button
-                  ref={notifBtnRef}
-                  type="button"
-                  aria-label={tr("Notifications")}
-                  onClick={() => setNotifOpen((v) => !v)}
-                  className="relative rounded-full border border-border bg-card p-2 text-foreground hover:bg-card-hover"
+                <Tooltip
+                  content={unreadCount > 0 ? `${unreadCount} ${tr("Notifications")}` : tr("Notifications")}
+                  side="bottom"
                 >
-                  <Bell className="h-4 w-4" />
-                  {unreadCount > 0 && (
-                    <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-danger px-1 text-[10px] font-bold text-white tabular-nums">
-                      {unreadCount}
-                    </span>
-                  )}
-                </button>
+                  <button
+                    ref={notifBtnRef}
+                    type="button"
+                    aria-label={tr("Notifications")}
+                    onClick={() => setNotifOpen((v) => !v)}
+                    className="relative rounded-full border border-border bg-card p-2 text-foreground hover:bg-card-hover"
+                  >
+                    <Bell className="h-4 w-4" />
+                    {unreadCount > 0 && (
+                      <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-danger px-1 text-[10px] font-bold text-white tabular-nums">
+                        {unreadCount}
+                      </span>
+                    )}
+                  </button>
+                </Tooltip>
                 {notifOpen && (
                   <div
                     ref={notifMenuRef}
@@ -654,20 +744,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             {/* User Menu / Sign In Button */}
             {authenticated ? (
               <div className="relative">
-                <button
-                  ref={userBtnRef}
-                  type="button"
-                  onClick={() => setUserOpen((v) => !v)}
-                  className="flex h-9 shrink-0 flex-nowrap items-center gap-2 whitespace-nowrap rounded-full border border-border bg-card py-1 pl-1.5 pr-3 text-xs font-medium text-foreground hover:border-primary/40"
-                >
-                  <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-bold text-primary-fg">
-                    {(user?.full_name || user?.email || "U")[0].toUpperCase()}
-                  </div>
-                  <span className="hidden max-w-28 truncate whitespace-nowrap md:inline">
-                    {user?.full_name || user?.email}
-                  </span>
-                  <Badge tone={mfaVerified ? "success" : "primary"}>{roleCode}</Badge>
-                </button>
+                <Tooltip content={tr("My Account, Security & Preferences")} side="bottom">
+                  <button
+                    ref={userBtnRef}
+                    type="button"
+                    onClick={() => setUserOpen((v) => !v)}
+                    className="flex h-9 shrink-0 flex-nowrap items-center gap-2 whitespace-nowrap rounded-full border border-border bg-card py-1 pl-1.5 pr-3 text-xs font-medium text-foreground hover:border-primary/40"
+                  >
+                    <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-bold text-primary-fg">
+                      {(user?.full_name || user?.email || "U")[0].toUpperCase()}
+                    </div>
+                    <span className="hidden max-w-28 truncate whitespace-nowrap md:inline">
+                      {user?.full_name || user?.email}
+                    </span>
+                    <Badge tone={mfaVerified ? "success" : "primary"}>{roleCode}</Badge>
+                  </button>
+                </Tooltip>
 
                 {userOpen && (
                   <div
@@ -730,15 +822,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                               ["amber", "bg-amber-600"],
                             ] as [AccentPreset, string][]
                           ).map(([acc, bgCls]) => (
-                            <button
-                              key={acc}
-                              type="button"
-                              aria-label={acc}
-                              onClick={() => setAccent(acc)}
-                              className={`h-5 w-5 rounded-full ${bgCls} ${
-                                accent === acc ? "ring-2 ring-foreground ring-offset-2 ring-offset-card" : ""
-                              }`}
-                            />
+                            <Tooltip key={acc} content={acc.toUpperCase()} side="top">
+                              <button
+                                type="button"
+                                aria-label={acc}
+                                onClick={() => setAccent(acc)}
+                                className={`h-5 w-5 rounded-full ${bgCls} ${
+                                  accent === acc ? "ring-2 ring-foreground ring-offset-2 ring-offset-card" : ""
+                                }`}
+                              />
+                            </Tooltip>
                           ))}
                         </div>
                       </div>
@@ -874,17 +967,19 @@ function NavItem({
   collapsed: boolean;
 }) {
   return (
-    <Link
-      href={href}
-      title={collapsed ? label : undefined}
-      className={`khmer-safe flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium transition-colors ${
-        active
-          ? "bg-primary text-primary-fg shadow-xs"
-          : "text-muted-fg hover:bg-card-hover hover:text-foreground"
-      } ${collapsed ? "justify-center" : ""}`}
-    >
-      <span className="shrink-0">{icon}</span>
-      {!collapsed && <span className="break-words leading-snug">{label}</span>}
-    </Link>
+    <Tooltip content={collapsed ? label : undefined} side="right">
+      <Link
+        href={href}
+        aria-label={label}
+        className={`khmer-safe flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium transition-colors ${
+          active
+            ? "bg-primary text-primary-fg shadow-xs"
+            : "text-muted-fg hover:bg-card-hover hover:text-foreground"
+        } ${collapsed ? "justify-center" : ""}`}
+      >
+        <span className="shrink-0">{icon}</span>
+        {!collapsed && <span className="break-words leading-snug">{label}</span>}
+      </Link>
+    </Tooltip>
   );
 }

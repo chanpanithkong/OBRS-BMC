@@ -82,18 +82,21 @@
   --accent: 120 53 15;
 }
 
-/* Accessible font scaling */
-html[data-text-size="sm"] {
-  font-size: 14px;
-}
-html[data-text-size="md"] {
-  font-size: 16px;
-}
-html[data-text-size="lg"] {
+/* Accessible font scaling (default = 17.5px matching former LG) */
+html {
   font-size: 17.5px;
 }
-html[data-text-size="xl"] {
+html[data-text-size="sm"] {
+  font-size: 15.5px;
+}
+html[data-text-size="md"] {
+  font-size: 17.5px;
+}
+html[data-text-size="lg"] {
   font-size: 19px;
+}
+html[data-text-size="xl"] {
+  font-size: 20.5px;
 }
 
 body {

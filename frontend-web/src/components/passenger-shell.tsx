@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/components/auth-provider";
 import { LanguageFlagSwitcher } from "@/components/language-switcher";
+import { Tooltip } from "@/components/ui";
 import {
   PassengerLoginRefreshSkeleton,
   PassengerWorkspaceSkeleton,
@@ -158,20 +159,24 @@ export function PassengerShell({ children }: { children: React.ReactNode }) {
 
           {/* Right Passenger Controls */}
           <div className="flex shrink-0 items-center gap-2">
-            <span className="hidden whitespace-nowrap rounded-full border border-border bg-muted/40 px-2.5 py-1 text-[11px] font-semibold text-muted-fg tabular-nums xl:inline-flex">
-              1 USD = ៛{rateKhr.toLocaleString("en-US")}
-            </span>
+            <Tooltip content={tr("Exchange Rate (KHR per USD)")} side="bottom">
+              <span className="hidden cursor-default whitespace-nowrap rounded-full border border-border bg-muted/40 px-2.5 py-1 text-[11px] font-semibold text-muted-fg tabular-nums xl:inline-flex">
+                1 USD = ៛{rateKhr.toLocaleString("en-US")}
+              </span>
+            </Tooltip>
 
             <LanguageFlagSwitcher />
 
-            <button
-              type="button"
-              onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
-              aria-label={tr("Toggle Theme")}
-              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-border bg-card text-muted-fg hover:bg-card-hover hover:text-foreground"
-            >
-              {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-            </button>
+            <Tooltip content={tr("Toggle Theme")} side="bottom">
+              <button
+                type="button"
+                onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+                aria-label={tr("Toggle Theme")}
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-border bg-card text-muted-fg hover:bg-card-hover hover:text-foreground"
+              >
+                {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+              </button>
+            </Tooltip>
 
             {authenticated && user ? (
               <div className="hidden items-center gap-1.5 sm:flex">
@@ -186,14 +191,16 @@ export function PassengerShell({ children }: { children: React.ReactNode }) {
                   <UserCircle2 className="h-3.5 w-3.5 shrink-0" />
                   <span className="max-w-[130px] truncate">{user.full_name || tr("My Account")}</span>
                 </Link>
-                <button
-                  type="button"
-                  onClick={() => logout()}
-                  aria-label={tr("Sign Out")}
-                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-border bg-card text-muted-fg hover:border-danger/40 hover:bg-danger-soft hover:text-danger"
-                >
-                  <LogOut className="h-3.5 w-3.5" />
-                </button>
+                <Tooltip content={tr("Sign Out")} side="bottom">
+                  <button
+                    type="button"
+                    onClick={() => logout()}
+                    aria-label={tr("Sign Out")}
+                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-border bg-card text-muted-fg hover:border-danger/40 hover:bg-danger-soft hover:text-danger"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                  </button>
+                </Tooltip>
               </div>
             ) : (
               <Link

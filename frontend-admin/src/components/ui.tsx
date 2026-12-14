@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowDown,
@@ -39,6 +39,180 @@ export function useDismissPopover(open: boolean, onClose: () => void, refs: Reac
   }, [open, onClose, refs]);
 }
 
+/* ─── GMS Portal Tooltip ─── */
+export type TooltipSide = "top" | "bottom" | "left" | "right";
+
+export function Tooltip({
+  content,
+  text,
+  side = "top",
+  delay = 140,
+  className = "",
+  children,
+}: {
+  content?: React.ReactNode;
+  text?: string;
+  side?: TooltipSide;
+  delay?: number;
+  className?: string;
+  children: React.ReactElement;
+}) {
+  const { tr } = useAuth();
+  const resolvedContent = content ?? (text ? tr(text) : undefined);
+  const [open, setOpen] = useState(false);
+  const [coords, setCoords] = useState<{ top: number; left: number; visible: boolean }>({
+    top: 0,
+    left: 0,
+    visible: false,
+  });
+  const targetRef = useRef<HTMLElement | null>(null);
+  const tipRef = useRef<HTMLDivElement | null>(null);
+  const timerRef = useRef<number | null>(null);
+
+  const clearTimer = useCallback(() => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+
+  const hide = useCallback(() => {
+    clearTimer();
+    setOpen(false);
+    setCoords((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+  }, [clearTimer]);
+
+  const showSoon = useCallback(
+    (el: HTMLElement) => {
+      targetRef.current = el;
+      clearTimer();
+      timerRef.current = window.setTimeout(() => {
+        setOpen(true);
+      }, delay);
+    },
+    [clearTimer, delay]
+  );
+
+  useEffect(() => clearTimer, [clearTimer]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onScrollOrResize = () => hide();
+    window.addEventListener("scroll", onScrollOrResize, true);
+    window.addEventListener("resize", onScrollOrResize);
+    return () => {
+      window.removeEventListener("scroll", onScrollOrResize, true);
+      window.removeEventListener("resize", onScrollOrResize);
+    };
+  }, [open, hide]);
+
+  useLayoutEffect(() => {
+    if (!open || !targetRef.current || !tipRef.current) return;
+    const rect = targetRef.current.getBoundingClientRect();
+    const tipRect = tipRef.current.getBoundingClientRect();
+    const gap = 8;
+    const pad = 8;
+
+    let placement = side;
+    if (side === "top" && rect.top < tipRect.height + gap + pad) placement = "bottom";
+    else if (side === "bottom" && window.innerHeight - rect.bottom < tipRect.height + gap + pad) placement = "top";
+    else if (side === "left" && rect.left < tipRect.width + gap + pad) placement = "right";
+    else if (side === "right" && window.innerWidth - rect.right < tipRect.width + gap + pad) placement = "left";
+
+    let top = 0;
+    let left = 0;
+    if (placement === "top" || placement === "bottom") {
+      top = placement === "top" ? rect.top - tipRect.height - gap : rect.bottom + gap;
+      left = rect.left + rect.width / 2 - tipRect.width / 2;
+      left = Math.max(pad, Math.min(left, window.innerWidth - tipRect.width - pad));
+      top = Math.max(pad, Math.min(top, window.innerHeight - tipRect.height - pad));
+    } else {
+      left = placement === "left" ? rect.left - tipRect.width - gap : rect.right + gap;
+      top = rect.top + rect.height / 2 - tipRect.height / 2;
+      top = Math.max(pad, Math.min(top, window.innerHeight - tipRect.height - pad));
+      left = Math.max(pad, Math.min(left, window.innerWidth - tipRect.width - pad));
+    }
+
+    setCoords({ top, left, visible: true });
+  }, [open, side, resolvedContent]);
+
+  if (resolvedContent === undefined || resolvedContent === null || resolvedContent === "") {
+    return children;
+  }
+
+  const childProps = (children.props ?? {}) as Record<string, unknown>;
+  const isDisabled = Boolean(childProps.disabled);
+
+  const handlers = {
+    onMouseEnter: (e: React.MouseEvent<HTMLElement>) => {
+      showSoon(e.currentTarget);
+      if (typeof childProps.onMouseEnter === "function")
+        (childProps.onMouseEnter as (ev: React.MouseEvent<HTMLElement>) => void)(e);
+    },
+    onMouseLeave: (e: React.MouseEvent<HTMLElement>) => {
+      hide();
+      if (typeof childProps.onMouseLeave === "function")
+        (childProps.onMouseLeave as (ev: React.MouseEvent<HTMLElement>) => void)(e);
+    },
+    onFocus: (e: React.FocusEvent<HTMLElement>) => {
+      targetRef.current = e.currentTarget;
+      clearTimer();
+      setOpen(true);
+      if (typeof childProps.onFocus === "function")
+        (childProps.onFocus as (ev: React.FocusEvent<HTMLElement>) => void)(e);
+    },
+    onBlur: (e: React.FocusEvent<HTMLElement>) => {
+      hide();
+      if (typeof childProps.onBlur === "function")
+        (childProps.onBlur as (ev: React.FocusEvent<HTMLElement>) => void)(e);
+    },
+    onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
+      hide();
+      if (typeof childProps.onPointerDown === "function")
+        (childProps.onPointerDown as (ev: React.PointerEvent<HTMLElement>) => void)(e);
+    },
+  };
+
+  const trigger = isDisabled ? (
+    <span
+      className={`inline-flex shrink-0 ${
+        typeof childProps.className === "string" && childProps.className.includes("w-full") ? "w-full" : ""
+      }`}
+      onMouseEnter={(e) => showSoon(e.currentTarget)}
+      onMouseLeave={hide}
+      onPointerDown={hide}
+    >
+      {children}
+    </span>
+  ) : (
+    React.cloneElement(children, handlers as Partial<unknown>)
+  );
+
+  const portal =
+    open && typeof document !== "undefined"
+      ? createPortal(
+          <div
+            ref={tipRef}
+            role="tooltip"
+            style={{ top: coords.top, left: coords.left }}
+            className={`khmer-safe pointer-events-none fixed z-[100] max-w-xs rounded-lg border border-white/10 bg-slate-900 px-2.5 py-1.5 text-[11px] font-medium leading-snug text-white shadow-lg transition-opacity duration-100 dark:border-border dark:bg-card dark:text-foreground ${
+              coords.visible ? "opacity-100" : "opacity-0"
+            } ${className}`}
+          >
+            {resolvedContent}
+          </div>,
+          document.body
+        )
+      : null;
+
+  return (
+    <>
+      {trigger}
+      {portal}
+    </>
+  );
+}
+
 /* ─── PageHeader ─── */
 export function PageHeader({
   icon,
@@ -74,7 +248,7 @@ export function PageHeader({
   );
 }
 
-/* ─── StatCard ─── */
+/* ─── StatCard (GMS Interactive Gradient Card) ─── */
 export function StatCard({
   label,
   value,
@@ -92,35 +266,35 @@ export function StatCard({
 }) {
   const { tr } = useAuth();
   const toneMap: Record<string, string> = {
-    primary: "border-primary/20 bg-accent text-primary",
-    success: "border-success/25 bg-success-soft text-success",
-    warning: "border-warning/30 bg-warning-soft text-warning",
-    danger: "border-danger/25 bg-danger-soft text-danger",
-    info: "border-info/25 bg-info-soft text-info",
+    primary: "bg-accent text-primary",
+    success: "bg-success-soft text-success",
+    warning: "bg-warning-soft text-warning",
+    danger: "bg-danger-soft text-danger",
+    info: "bg-info-soft text-info",
   };
   return (
-    <div className="rounded-xl border border-border bg-card p-4 shadow-sm transition-colors hover:border-primary/30">
+    <div className="relative h-full overflow-hidden rounded-xl border border-border bg-gradient-to-b from-card to-muted/30 p-4 shadow-[0_1px_2px_0_rgb(0_0_0/0.04)] transition-all hover:-translate-y-px hover:border-primary/30 hover:shadow-md">
       <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <p className="khmer-safe text-xs font-medium uppercase tracking-wider text-muted-fg">
-            {tr(label)}
-          </p>
-          <p className="mt-1.5 text-2xl font-bold tracking-tight text-foreground tabular-nums">
-            {value}
-          </p>
-          {subvalue && (
-            <p className="khmer-safe mt-0.5 text-xs text-muted-fg tabular-nums">
-              {typeof subvalue === "string" ? tr(subvalue) : subvalue}
-            </p>
-          )}
-        </div>
+        <p className="khmer-safe text-[13px] font-medium text-muted-fg">{tr(label)}</p>
         {icon && (
-          <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border ${toneMap[accent]}`}>
+          <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg ${toneMap[accent] || toneMap.primary}`}>
             {icon}
-          </div>
+          </span>
         )}
       </div>
-      {footer && <div className="khmer-safe mt-3 border-t border-border pt-2.5 text-xs text-muted-fg">{footer}</div>}
+      <div className="mt-2 text-[1.65rem] font-semibold tracking-tight text-foreground tabular-nums">
+        {value}
+      </div>
+      {subvalue && (
+        <p className="khmer-safe mt-0.5 text-xs font-medium text-muted-fg tabular-nums">
+          {typeof subvalue === "string" ? tr(subvalue) : subvalue}
+        </p>
+      )}
+      {footer && (
+        <div className="khmer-safe mt-2.5 border-t border-border/60 pt-2 text-xs text-muted-fg">
+          {footer}
+        </div>
+      )}
     </div>
   );
 }
@@ -225,10 +399,15 @@ export function Button({
   variant = "primary",
   size = "md",
   className = "",
+  tooltip,
+  tooltipSide = "top",
+  title,
   ...props
 }: React.ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: "primary" | "secondary" | "outline" | "danger" | "ghost";
   size?: "sm" | "md" | "lg";
+  tooltip?: React.ReactNode;
+  tooltipSide?: TooltipSide;
 }) {
   const variants: Record<string, string> = {
     primary: "bg-primary text-primary-fg hover:opacity-90 border border-primary/20 shadow-sm",
@@ -242,14 +421,23 @@ export function Button({
     md: "min-h-[42px] px-3.5 py-2 text-sm rounded-lg",
     lg: "min-h-[46px] px-5 py-2.5 text-sm rounded-xl",
   };
-  return (
+  const tipContent = tooltip ?? title;
+  const resolvedAriaLabel = props["aria-label"] ?? (typeof tipContent === "string" ? tipContent : undefined);
+  const btn = (
     <button
       type="button"
+      aria-label={resolvedAriaLabel}
       className={`khmer-safe inline-flex items-center justify-center gap-2 whitespace-nowrap font-medium transition-all disabled:cursor-not-allowed disabled:opacity-50 ${variants[variant]} ${sizes[size]} ${className}`}
       {...props}
     >
       {children}
     </button>
+  );
+  if (!tipContent) return btn;
+  return (
+    <Tooltip content={tipContent} side={tooltipSide}>
+      {btn}
+    </Tooltip>
   );
 }
 
@@ -580,19 +768,6 @@ export function Modal({
       </div>
     </div>,
     document.body
-  );
-}
-
-/* ─── Tooltip ─── */
-export function Tooltip({ text, children }: { text: string; children: React.ReactNode }) {
-  const { tr } = useAuth();
-  return (
-    <span className="group relative inline-flex">
-      {children}
-      <span className="khmer-safe pointer-events-none absolute bottom-full left-1/2 z-50 mb-1.5 hidden -translate-x-1/2 whitespace-nowrap rounded-md border border-border bg-card px-2 py-1 text-[11px] font-medium text-foreground shadow-lg group-hover:block">
-        {tr(text)}
-      </span>
-    </span>
   );
 }
 

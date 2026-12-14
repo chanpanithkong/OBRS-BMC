@@ -3,6 +3,7 @@
 import React, { useEffect, useId, useRef, useState } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import { useAuth } from "@/components/auth-provider";
+import { Tooltip } from "@/components/ui";
 import type { Locale } from "@/lib/i18n";
 
 const LOCALE_FLAGS: { code: Locale; label: string }[] = [
@@ -105,20 +106,21 @@ export function LanguageFlagSwitcher({ className = "" }: { className?: string })
 
   return (
     <div ref={containerRef} className={`relative inline-flex shrink-0 ${className}`}>
-      <button
-        type="button"
-        onClick={() => setOpen((prev) => !prev)}
-        title={currentItem.label}
-        aria-label={tr("Switch Language")}
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        className="inline-flex h-9 shrink-0 flex-nowrap items-center gap-1.5 rounded-full border border-border bg-card px-2.5 text-foreground shadow-2xs transition-colors hover:bg-muted"
-      >
-        <CountryFlagSvg locale={locale} className="h-4 w-6" />
-        <ChevronDown
-          className={`h-3.5 w-3.5 shrink-0 text-muted-fg transition-transform duration-150 ${open ? "rotate-180" : ""}`}
-        />
-      </button>
+      <Tooltip content={`${tr("Switch Language")} (${currentItem.label})`} side="bottom">
+        <button
+          type="button"
+          onClick={() => setOpen((prev) => !prev)}
+          aria-label={tr("Switch Language")}
+          aria-haspopup="listbox"
+          aria-expanded={open}
+          className="inline-flex h-9 shrink-0 flex-nowrap items-center gap-1.5 rounded-full border border-border bg-card px-2.5 text-foreground shadow-2xs transition-colors hover:bg-muted"
+        >
+          <CountryFlagSvg locale={locale} className="h-4 w-6" />
+          <ChevronDown
+            className={`h-3.5 w-3.5 shrink-0 text-muted-fg transition-transform duration-150 ${open ? "rotate-180" : ""}`}
+          />
+        </button>
+      </Tooltip>
 
       {open && (
         <div
@@ -129,30 +131,30 @@ export function LanguageFlagSwitcher({ className = "" }: { className?: string })
           {LOCALE_FLAGS.map((item) => {
             const active = locale === item.code;
             return (
-              <button
-                key={item.code}
-                type="button"
-                role="option"
-                aria-selected={active}
-                title={item.label}
-                aria-label={item.label}
-                onClick={() => {
-                  setLocale(item.code);
-                  setOpen(false);
-                }}
-                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 transition-colors ${
-                  active
-                    ? "bg-[#EA580C]/12 text-[#EA580C]"
-                    : "text-muted-fg hover:bg-muted hover:text-foreground"
-                }`}
-              >
-                <CountryFlagSvg locale={item.code} className="h-4 w-6" />
-                {active ? (
-                  <Check className="h-3.5 w-3.5 shrink-0 text-[#EA580C]" />
-                ) : (
-                  <span className="h-3.5 w-3.5 shrink-0" />
-                )}
-              </button>
+              <Tooltip key={item.code} content={item.label} side="left">
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  aria-label={item.label}
+                  onClick={() => {
+                    setLocale(item.code);
+                    setOpen(false);
+                  }}
+                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 transition-colors ${
+                    active
+                      ? "bg-[#EA580C]/12 text-[#EA580C]"
+                      : "text-muted-fg hover:bg-muted hover:text-foreground"
+                  }`}
+                >
+                  <CountryFlagSvg locale={item.code} className="h-4 w-6" />
+                  {active ? (
+                    <Check className="h-3.5 w-3.5 shrink-0 text-[#EA580C]" />
+                  ) : (
+                    <span className="h-3.5 w-3.5 shrink-0" />
+                  )}
+                </button>
+              </Tooltip>
             );
           })}
         </div>

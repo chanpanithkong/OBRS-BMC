@@ -33,15 +33,20 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/components/auth-provider";
 import { LanguageFlagSwitcher } from "@/components/language-switcher";
-import { Input, Select } from "@/components/ui";
+import { Input, Select, Tooltip } from "@/components/ui";
 import { apiFetch, formatMoney } from "@/lib/api";
 
 interface FlashDeal {
   id: string;
   routeTitle: string;
+  originName: string;
+  originNameKm?: string | null;
+  destName: string;
+  destNameKm?: string | null;
   corridorBadge: string;
   timeLabel: string;
   applyPeriod: string;
+  promoCode?: string | null;
   saleUsd: number;
   origUsd: number;
   originCode: string;
@@ -54,56 +59,87 @@ interface FlashDeal {
   availableSeats?: number;
 }
 
-const FALLBACK_FLASH_DEALS: FlashDeal[] = [
-  {
-    id: "deal-pp-sr-0730",
-    routeTitle: "Phnom Penh to Siem Reap",
-    corridorBadge: "PP → SR",
-    timeLabel: "07:30",
-    applyPeriod: "2026-12-01 – 2026-12-31",
-    saleUsd: 12,
-    origUsd: 15,
-    originCode: "PP",
-    destCode: "SR",
-    availableSeats: 18,
+interface TrendingDestination {
+  dest_code: string;
+  display_name: string;
+  display_name_km?: string | null;
+  boarding_address?: string;
+  primary_origin_code: string;
+  from_usd: number;
+  from_khr: number;
+  duration_minutes: number;
+  upcoming_trips: number;
+  popularity_score: number;
+  is_cross_border: boolean;
+}
+
+interface StorefrontCorridor {
+  route_id: string;
+  route_code: string;
+  origin_code: string;
+  origin_name: string;
+  origin_name_km?: string | null;
+  dest_code: string;
+  dest_name: string;
+  dest_name_km?: string | null;
+  duration_minutes: number;
+  starting_fare_usd: string;
+  starting_fare_khr: string;
+  vip_fare_usd?: string | null;
+  upcoming_trip_count: number;
+  next_pickup_date?: string | null;
+  is_cross_border: boolean;
+  is_full_corridor: boolean;
+}
+
+function formatDurationHm(mins: number): string {
+  const safe = Math.max(Number(mins || 0), 0);
+  const h = Math.floor(safe / 60);
+  const m = safe % 60;
+  return `${h}h ${String(m).padStart(2, "0")}m`;
+}
+
+function stripTerminalSuffix(name: string): string {
+  return name.replace(/\s+(Central|Angkor|Express|Bus|Riverside|Coastal)?\s*(Terminal|Station|Depot)$/i, "").trim();
+}
+
+const DESTINATION_MEDIA: Record<
+  string,
+  { tag: string; subtitle: string; image?: string; gradient: string }
+> = {
+  SR: {
+    tag: "Most Popular",
+    subtitle: "Angkor Wat & Cultural Heritage",
+    image: "/images/dest-siem-reap.jpg",
+    gradient: "from-amber-950 via-slate-900 to-orange-950",
   },
-  {
-    id: "deal-pp-shv-0800",
-    routeTitle: "Phnom Penh to Sihanoukville",
-    corridorBadge: "PP → SHV",
-    timeLabel: "08:00",
-    applyPeriod: "2026-12-01 – 2026-12-31",
-    saleUsd: 11,
-    origUsd: 14,
-    originCode: "PP",
-    destCode: "SHV",
-    availableSeats: 22,
+  KPT: {
+    tag: "Scenic Escape",
+    subtitle: "Riverside Sunsets & Bokor Views",
+    image: "/images/dest-kampot.jpg",
+    gradient: "from-slate-900 via-teal-950 to-emerald-950",
   },
-  {
-    id: "deal-pp-btb-0900",
-    routeTitle: "Phnom Penh to Battambang",
-    corridorBadge: "PP → BTB",
-    timeLabel: "09:00",
-    applyPeriod: "2026-12-01 – 2026-12-31",
-    saleUsd: 10,
-    origUsd: 13,
-    originCode: "PP",
-    destCode: "BTB",
-    availableSeats: 14,
+  SHV: {
+    tag: "Coastal Pier",
+    subtitle: "Expressway Direct · Coastal Piers",
+    gradient: "from-slate-950 via-sky-950 to-cyan-950",
   },
-  {
-    id: "deal-pp-sr-1400",
-    routeTitle: "Phnom Penh to Siem Reap (VIP)",
-    corridorBadge: "PP → SR",
-    timeLabel: "14:00",
-    applyPeriod: "2026-12-01 – 2026-12-31",
-    saleUsd: 13,
-    origUsd: 16,
-    originCode: "PP",
-    destCode: "SR",
-    availableSeats: 11,
+  BTB: {
+    tag: "Heritage",
+    subtitle: "Colonial Riverfront & Countryside",
+    gradient: "from-stone-900 via-slate-900 to-amber-950",
   },
-];
+  KPC: {
+    tag: "Mekong Route",
+    subtitle: "Mekong Riverside Gateway",
+    gradient: "from-slate-900 via-emerald-950 to-slate-950",
+  },
+  PPT: {
+    tag: "Border Express",
+    subtitle: "Western Border Express Corridor",
+    gradient: "from-slate-900 via-indigo-950 to-slate-950",
+  },
+};
 
 const WHY_TRAVEL_WITH_US = [
   {
@@ -151,60 +187,6 @@ const WHY_TRAVEL_WITH_US = [
     title: "24/7 Customer Service",
     desc: "Responsive Khmer and English passenger support available around the clock.",
   },
-];
-
-const FEATURED_PHOTO_DESTINATIONS = [
-  {
-    name: "Siem Reap",
-    tag: "Most Popular",
-    subtitle: "Angkor Wat & Cultural Heritage",
-    duration: "5h 30m",
-    fromUsd: 12,
-    image: "/images/dest-siem-reap.jpg",
-    destCode: "SR",
-  },
-  {
-    name: "Kampot",
-    tag: "Scenic Escape",
-    subtitle: "Riverside Sunsets & Bokor Views",
-    duration: "3h 15m",
-    fromUsd: 9,
-    image: "/images/dest-kampot.jpg",
-    destCode: "KPT",
-  },
-];
-
-const QUICK_DESTINATIONS = [
-  { name: "Sihanoukville", subtitle: "Expressway Direct · Coastal Piers", duration: "2h 45m", fromUsd: 11, destCode: "SHV" },
-  { name: "Battambang", subtitle: "Colonial Riverfront & Countryside", duration: "4h 45m", fromUsd: 10, destCode: "BTB" },
-  { name: "Poipet", subtitle: "Western Border Express Corridor", duration: "6h 15m", fromUsd: 14, destCode: "PPT" },
-  { name: "Kampong Cham", subtitle: "Mekong Riverside Gateway", duration: "2h 30m", fromUsd: 7, destCode: "KPC" },
-];
-
-const DOMESTIC_ROUTES = [
-  { label: "Phnom Penh → Siem Reap", origin: "PP", dest: "SR" },
-  { label: "Phnom Penh → Sihanoukville", origin: "PP", dest: "SHV" },
-  { label: "Phnom Penh → Battambang", origin: "PP", dest: "BTB" },
-  { label: "Phnom Penh → Kampot", origin: "PP", dest: "KPT" },
-  { label: "Siem Reap → Phnom Penh", origin: "SR", dest: "PP" },
-  { label: "Battambang → Siem Reap", origin: "BTB", dest: "SR" },
-  { label: "Sihanoukville → Phnom Penh", origin: "SHV", dest: "PP" },
-  { label: "Phnom Penh → Poipet", origin: "PP", dest: "PPT" },
-  { label: "Phnom Penh → Kampong Cham", origin: "PP", dest: "KPC" },
-  { label: "Phnom Penh → Kratie", origin: "PP", dest: "KRT" },
-  { label: "Phnom Penh → Mondulkiri", origin: "PP", dest: "MDK" },
-  { label: "Phnom Penh → Ratanakiri", origin: "PP", dest: "RTK" },
-];
-
-const REGIONAL_ROUTES = [
-  { label: "Phnom Penh → Ho Chi Minh City", origin: "PP", dest: "SR" },
-  { label: "Phnom Penh → Bangkok", origin: "PP", dest: "BTB" },
-  { label: "Siem Reap → Bangkok", origin: "SR", dest: "BTB" },
-  { label: "Phnom Penh → Bavet Border", origin: "PP", dest: "SHV" },
-  { label: "Phnom Penh → Pakse (Laos)", origin: "PP", dest: "SR" },
-  { label: "Phnom Penh → Vientiane", origin: "PP", dest: "SR" },
-  { label: "Siem Reap → Ho Chi Minh City", origin: "SR", dest: "PP" },
-  { label: "Sihanoukville → Trat Border", origin: "SHV", dest: "PP" },
 ];
 
 const PAYMENT_BADGES = ["KHQR", "ABA Pay", "Wing", "Visa", "Mastercard", "Cash Counter"];
@@ -264,59 +246,61 @@ export default function PublicStorefrontPage() {
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [stations, setStations] = useState<any[]>([]);
+  const [storefrontOp, setStorefrontOp] = useState<any | null>(null);
   const [tripType, setTripType] = useState<"oneway" | "roundtrip">("oneway");
   const [origin, setOrigin] = useState("PP");
   const [destination, setDestination] = useState("SR");
   const [date, setDate] = useState(tomorrowIso);
   const [returnDate, setReturnDate] = useState("");
   const [travelers, setTravelers] = useState("1");
-  const [flashDeals, setFlashDeals] = useState<FlashDeal[]>(FALLBACK_FLASH_DEALS);
+  const [flashDeals, setFlashDeals] = useState<FlashDeal[]>([]);
+  const [trendingDests, setTrendingDests] = useState<TrendingDestination[]>([]);
+  const [corridors, setCorridors] = useState<StorefrontCorridor[]>([]);
+  const [storefrontLoading, setStorefrontLoading] = useState(true);
   const [showScrollTop, setShowScrollTop] = useState(false);
 
   useEffect(() => {
-    apiFetch("/public/stations", { skipAuth: true })
+    setStorefrontLoading(true);
+    apiFetch("/public/storefront", { skipAuth: true })
       .then((res) => {
-        const list = res.items || [];
-        if (list.length > 0) setStations(list);
-      })
-      .catch(() => {});
-
-    apiFetch(`/trips/search?origin=PP&destination=SR&date=${tomorrowIso}&travelers=1`, { skipAuth: true })
-      .then((res) => {
-        const items: any[] = res.items || [];
-        if (items.length > 0) {
-          const liveDeals: FlashDeal[] = items.slice(0, 4).map((t, idx) => {
-            const salePrice = Number(t.starting_fare || t.base_fare_usd || 12);
-            const origPrice = Math.round((salePrice + 3) * 100) / 100;
-            const depTime = t.revised_boarding_local_time || t.boarding_local_time || "08:00";
-            const fromCode = t.from_station_code || "PP";
-            const toCode = t.to_station_code || "SR";
-            return {
-              id: `${t.trip_id}-${idx}`,
-              routeTitle: t.route_name || "Phnom Penh to Siem Reap",
-              corridorBadge: `${fromCode} → ${toCode}`,
-              timeLabel: depTime,
-              applyPeriod: `${t.pickup_local_date || tomorrowIso} – 2026-12-31`,
-              saleUsd: salePrice,
-              origUsd: origPrice,
-              originCode: fromCode,
-              destCode: toCode,
-              serviceCode: t.service_code || "T01",
-              pickupDate: t.pickup_local_date || tomorrowIso,
-              tripId: t.trip_id,
-              fromCallId: t.from_call_id,
-              toCallId: t.to_call_id,
-              availableSeats: t.available_seats,
-            };
-          });
-          if (liveDeals.length >= 4) {
-            setFlashDeals(liveDeals);
-          } else {
-            setFlashDeals([...liveDeals, ...FALLBACK_FLASH_DEALS.slice(liveDeals.length)]);
-          }
+        if (res.operator) setStorefrontOp(res.operator);
+        if (Array.isArray(res.stations) && res.stations.length > 0) {
+          setStations(res.stations);
+        }
+        if (Array.isArray(res.flash_deals)) {
+          const liveDeals: FlashDeal[] = res.flash_deals.map((d: any) => ({
+            id: d.id,
+            routeTitle: d.route_title || `${d.origin_name} to ${d.dest_name}`,
+            originName: d.origin_name || d.origin_code,
+            originNameKm: d.origin_name_km,
+            destName: d.dest_name || d.dest_code,
+            destNameKm: d.dest_name_km,
+            corridorBadge: d.corridor_badge || `${d.origin_code} → ${d.dest_code}`,
+            timeLabel: d.departure_local_time || "08:00",
+            applyPeriod: `${d.pickup_date || tomorrowIso} – ${d.valid_until || "2026-12-31"}`,
+            promoCode: d.promo_code,
+            saleUsd: Number(d.sale_usd ?? 12),
+            origUsd: Number(d.orig_usd ?? 12),
+            originCode: d.origin_code || "PP",
+            destCode: d.dest_code || "SR",
+            serviceCode: d.service_code || "T01",
+            pickupDate: d.pickup_date || tomorrowIso,
+            tripId: d.trip_id,
+            fromCallId: d.from_call_id,
+            toCallId: d.to_call_id,
+            availableSeats: d.available_seats,
+          }));
+          setFlashDeals(liveDeals);
+        }
+        if (Array.isArray(res.trending_destinations)) {
+          setTrendingDests(res.trending_destinations);
+        }
+        if (Array.isArray(res.corridors)) {
+          setCorridors(res.corridors);
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => setStorefrontLoading(false));
   }, [tomorrowIso]);
 
   useEffect(() => {
@@ -375,6 +359,20 @@ export default function PublicStorefrontPage() {
     navigateRoute(deal.originCode, deal.destCode);
   };
 
+  const exchangeRateKhr = Number(storefrontOp?.exchange_rate_khr || 4000);
+  const domesticCorridors = corridors.filter((c) => !c.is_cross_border);
+  const regionalCorridors = corridors.filter((c) => c.is_cross_border);
+  const featuredDests = trendingDests.slice(0, 2);
+  const secondaryDests = trendingDests.slice(2);
+
+  const localizePlace = (name: string, nameKm?: string | null) => {
+    const clean = stripTerminalSuffix(name);
+    if (locale === "km" && nameKm) {
+      return nameKm;
+    }
+    return tr(clean);
+  };
+
   const platformHref = authenticated ? "/my-trips" : "/login";
   const platformCtaLabel = authenticated ? tr("My Trips") : tr("Sign in Account");
 
@@ -416,14 +414,16 @@ export default function PublicStorefrontPage() {
           <div className="flex shrink-0 flex-nowrap items-center gap-2">
             <LanguageFlagSwitcher />
 
-            <button
-              type="button"
-              onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
-              aria-label={tr("Toggle Theme")}
-              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border bg-card text-foreground transition-colors hover:bg-muted"
-            >
-              {theme === "dark" ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4 text-slate-600" />}
-            </button>
+            <Tooltip content={tr("Toggle Theme")} side="bottom">
+              <button
+                type="button"
+                onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+                aria-label={tr("Toggle Theme")}
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border bg-card text-foreground transition-colors hover:bg-muted"
+              >
+                {theme === "dark" ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4 text-slate-600" />}
+              </button>
+            </Tooltip>
 
             <Link
               href={platformHref}
@@ -698,53 +698,79 @@ export default function PublicStorefrontPage() {
           </Link>
         </div>
 
-        <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {flashDeals.map((deal) => (
-            <div
-              key={deal.id}
-              className="flex flex-col justify-between rounded-2xl border border-border bg-card p-5 shadow-2xs transition-all hover:border-[#EA580C]/50 hover:shadow-md"
-            >
-              <div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="rounded-md bg-muted px-2 py-0.5 font-mono text-[11px] font-bold text-foreground">
-                    {deal.corridorBadge}
-                  </span>
-                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-muted-fg tabular-nums">
-                    <Clock className="h-3.5 w-3.5 text-[#EA580C]" />
-                    {deal.timeLabel}
-                  </span>
+        {storefrontLoading ? (
+          <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {Array.from({ length: 4 }).map((_, idx) => (
+              <div key={idx} className="skeleton-shimmer h-56 rounded-2xl border border-border" />
+            ))}
+          </div>
+        ) : flashDeals.length === 0 ? (
+          <div className="mt-6 rounded-2xl border border-border bg-card p-8 text-center text-sm text-muted-fg khmer-safe">
+            {tr("No departures scheduled")}
+          </div>
+        ) : (
+          <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {flashDeals.map((deal) => {
+              const titleText = `${localizePlace(deal.originName, deal.originNameKm)} → ${localizePlace(deal.destName, deal.destNameKm)}`;
+              return (
+                <div
+                  key={deal.id}
+                  className="flex flex-col justify-between rounded-2xl border border-border bg-card p-5 shadow-2xs transition-all hover:border-[#EA580C]/50 hover:shadow-md"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="rounded-md bg-muted px-2 py-0.5 font-mono text-[11px] font-bold text-foreground">
+                        {deal.corridorBadge}
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-muted-fg tabular-nums">
+                        <Clock className="h-3.5 w-3.5 text-[#EA580C]" />
+                        {deal.timeLabel}
+                      </span>
+                    </div>
+
+                    <h3 className="khmer-safe mt-3 text-[15px] font-bold leading-snug text-foreground">
+                      {titleText}
+                    </h3>
+                    <p className="khmer-safe mt-1.5 text-xs text-muted-fg">
+                      {deal.promoCode ? (
+                        <>
+                          {tr("Promo Code")}: <span className="font-mono font-semibold text-[#EA580C]">{deal.promoCode}</span> ·{" "}
+                          <span className="tabular-nums">{deal.pickupDate}</span>
+                        </>
+                      ) : (
+                        <>
+                          {tr("Apply Period")}: <span className="font-mono">{deal.applyPeriod}</span>
+                        </>
+                      )}
+                    </p>
+
+                    <div className="mt-4 flex items-baseline gap-2 border-t border-border/70 pt-3.5">
+                      <span className="text-xl font-bold text-[#EA580C] tabular-nums">
+                        {formatMoney(deal.saleUsd, "USD")}
+                      </span>
+                      {deal.origUsd > deal.saleUsd && (
+                        <span className="text-xs font-medium text-muted-fg line-through tabular-nums">
+                          {formatMoney(deal.origUsd, "USD")}
+                        </span>
+                      )}
+                      <span className="ml-auto text-xs font-medium text-muted-fg tabular-nums">
+                        ៛{Math.round(deal.saleUsd * exchangeRateKhr).toLocaleString("en-US")}
+                      </span>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => handleBookDeal(deal)}
+                    className="khmer-safe mt-4 w-full rounded-xl border border-[#EA580C] bg-transparent py-2 text-sm font-semibold text-[#EA580C] transition-colors hover:bg-[#EA580C] hover:text-white"
+                  >
+                    {tr("Book Now")}
+                  </button>
                 </div>
-
-                <h3 className="khmer-safe mt-3 text-[15px] font-bold leading-snug text-foreground">
-                  {tr(deal.routeTitle)}
-                </h3>
-                <p className="khmer-safe mt-1.5 text-xs text-muted-fg">
-                  {tr("Apply Period")}: <span className="font-mono">{deal.applyPeriod}</span>
-                </p>
-
-                <div className="mt-4 flex items-baseline gap-2 border-t border-border/70 pt-3.5">
-                  <span className="text-xl font-bold text-[#EA580C] tabular-nums">
-                    {formatMoney(deal.saleUsd, "USD")}
-                  </span>
-                  <span className="text-xs font-medium text-muted-fg line-through tabular-nums">
-                    {formatMoney(deal.origUsd, "USD")}
-                  </span>
-                  <span className="ml-auto text-xs font-medium text-muted-fg tabular-nums">
-                    ៛{Math.round(deal.saleUsd * 4000).toLocaleString("en-US")}
-                  </span>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => handleBookDeal(deal)}
-                className="khmer-safe mt-4 w-full rounded-xl border border-[#EA580C] bg-transparent py-2 text-sm font-semibold text-[#EA580C] transition-colors hover:bg-[#EA580C] hover:text-white"
-              >
-                {tr("Book Now")}
-              </button>
-            </div>
-          ))}
-        </div>
+              );
+            })}
+          </div>
+        )}
       </section>
 
       {/* 4. Why Travel With Us Section */}
@@ -878,118 +904,191 @@ export default function PublicStorefrontPage() {
           </p>
         </div>
 
-        {/* Featured 2-column Photography Showcase */}
-        <div className="mt-6 grid grid-cols-1 gap-5 md:grid-cols-2">
-          {FEATURED_PHOTO_DESTINATIONS.map((dest) => (
-            <button
-              key={dest.name}
-              type="button"
-              onClick={() => navigateRoute("PP", dest.destCode)}
-              className="group relative h-72 overflow-hidden rounded-2xl border border-border text-left shadow-sm transition-all hover:shadow-lg"
+        {/* Featured Live Destination Showcase (linked from Admin Stations, Trips & Fare Rules) */}
+        {storefrontLoading ? (
+          <div className="mt-6 grid grid-cols-1 gap-5 md:grid-cols-2">
+            <div className="skeleton-shimmer h-72 rounded-2xl border border-border" />
+            <div className="skeleton-shimmer h-72 rounded-2xl border border-border" />
+          </div>
+        ) : trendingDests.length === 0 ? (
+          <div className="mt-6 rounded-2xl border border-border bg-card p-8 text-center text-sm text-muted-fg khmer-safe">
+            {tr("No departures scheduled")}
+          </div>
+        ) : (
+          <>
+            <div
+              className={`mt-6 grid grid-cols-1 gap-5 ${
+                featuredDests.length > 1 ? "md:grid-cols-2" : "md:grid-cols-1"
+              }`}
             >
-              <img
-                src={dest.image}
-                alt={dest.name}
-                className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
-              />
-              {/* Strong bottom-and-top gradient scrim for guaranteed crisp text contrast */}
-              <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/30 to-slate-950/45" />
+              {featuredDests.map((dest) => {
+                const media = DESTINATION_MEDIA[dest.dest_code] || {
+                  tag: dest.is_cross_border ? "Cross-Border" : "Popular Route",
+                  subtitle: dest.boarding_address || dest.display_name,
+                  gradient: "from-slate-900 via-slate-800 to-orange-950",
+                };
+                const destTitle = localizePlace(dest.display_name, dest.display_name_km);
+                return (
+                  <button
+                    key={dest.dest_code}
+                    type="button"
+                    onClick={() => navigateRoute(dest.primary_origin_code, dest.dest_code)}
+                    className={`group relative h-72 overflow-hidden rounded-2xl border border-border text-left shadow-sm transition-all hover:shadow-lg ${
+                      media.image ? "" : `bg-gradient-to-br ${media.gradient}`
+                    }`}
+                  >
+                    {media.image ? (
+                      <img
+                        src={media.image}
+                        alt={destTitle}
+                        className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
+                      />
+                    ) : (
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute -right-12 -top-12 h-64 w-64 rounded-full bg-[#EA580C]/20 blur-3xl transition-transform duration-500 group-hover:scale-110"
+                      />
+                    )}
+                    <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/35 to-slate-950/45" />
 
-              <div className="absolute top-4 left-4">
-                <span className="khmer-safe rounded-full bg-white/15 px-3 py-1 text-xs font-semibold text-white backdrop-blur-md">
-                  {tr(dest.tag)}
-                </span>
-              </div>
+                    <div className="absolute top-4 left-4 flex items-center gap-2">
+                      <span className="khmer-safe rounded-full bg-white/15 px-3 py-1 text-xs font-semibold text-white backdrop-blur-md">
+                        {tr(media.tag)}
+                      </span>
+                      <span className="rounded-full bg-[#EA580C]/90 px-2.5 py-1 font-mono text-[11px] font-bold text-white">
+                        {dest.primary_origin_code} → {dest.dest_code}
+                      </span>
+                    </div>
 
-              <div className="absolute inset-x-5 bottom-5 flex items-end justify-between gap-4">
-                <div>
-                  <h3 className="khmer-safe text-2xl font-bold text-white">{tr(dest.name)}</h3>
-                  <p className="khmer-safe mt-0.5 text-xs font-medium text-slate-200">{tr(dest.subtitle)}</p>
-                  <p className="mt-2 text-xs font-semibold text-orange-300 tabular-nums">
-                    {dest.duration} · {tr("From")} {formatMoney(dest.fromUsd, "USD")}
-                  </p>
-                </div>
-                <span className="khmer-safe inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-xs font-bold text-slate-900 shadow-sm transition-transform group-hover:translate-x-0.5">
-                  {tr("View Departures")}
-                  <ArrowRight className="h-3.5 w-3.5 text-[#EA580C]" />
-                </span>
-              </div>
-            </button>
-          ))}
-        </div>
+                    <div className="absolute inset-x-5 bottom-5 flex items-end justify-between gap-4">
+                      <div>
+                        <h3 className="khmer-safe text-2xl font-bold text-white">{destTitle}</h3>
+                        <p className="khmer-safe mt-0.5 text-xs font-medium text-slate-200">{tr(media.subtitle)}</p>
+                        <p className="mt-2 text-xs font-semibold text-orange-300 tabular-nums">
+                          {formatDurationHm(dest.duration_minutes)} · {tr("From")} {formatMoney(dest.from_usd, "USD")}
+                        </p>
+                      </div>
+                      <span className="khmer-safe inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-xs font-bold text-slate-900 shadow-sm transition-transform group-hover:translate-x-0.5">
+                        {tr("View Departures")}
+                        <ArrowRight className="h-3.5 w-3.5 text-[#EA580C]" />
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
 
-        {/* Secondary 4-column Clean Destination Cards (No Clip-Art) */}
-        <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {QUICK_DESTINATIONS.map((dest) => (
-            <button
-              key={dest.name}
-              type="button"
-              onClick={() => navigateRoute("PP", dest.destCode)}
-              className="group flex flex-col justify-between rounded-2xl border border-border bg-card p-5 text-left shadow-2xs transition-all hover:border-[#EA580C]/50 hover:shadow-md"
-            >
-              <div>
-                <div className="flex items-center justify-between">
-                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[#EA580C]/10 text-[#EA580C]">
-                    <MapPin className="h-4 w-4" />
-                  </span>
-                  <span className="font-mono text-xs font-semibold text-muted-fg">{dest.duration}</span>
-                </div>
-                <h3 className="khmer-safe mt-3 text-base font-bold text-foreground group-hover:text-[#EA580C]">
-                  {tr(dest.name)}
-                </h3>
-                <p className="khmer-safe mt-1 text-xs text-muted-fg">{tr(dest.subtitle)}</p>
+            {secondaryDests.length > 0 && (
+              <div
+                className={`mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 ${
+                  secondaryDests.length >= 4
+                    ? "lg:grid-cols-4"
+                    : secondaryDests.length === 3
+                      ? "lg:grid-cols-3"
+                      : "lg:grid-cols-2"
+                }`}
+              >
+                {secondaryDests.map((dest) => {
+                  const media = DESTINATION_MEDIA[dest.dest_code];
+                  const destTitle = localizePlace(dest.display_name, dest.display_name_km);
+                  return (
+                    <button
+                      key={dest.dest_code}
+                      type="button"
+                      onClick={() => navigateRoute(dest.primary_origin_code, dest.dest_code)}
+                      className="group flex flex-col justify-between rounded-2xl border border-border bg-card p-5 text-left shadow-2xs transition-all hover:border-[#EA580C]/50 hover:shadow-md"
+                    >
+                      <div>
+                        <div className="flex items-center justify-between">
+                          <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[#EA580C]/10 text-[#EA580C]">
+                            <MapPin className="h-4 w-4" />
+                          </span>
+                          <span className="font-mono text-xs font-semibold text-muted-fg">
+                            {formatDurationHm(dest.duration_minutes)}
+                          </span>
+                        </div>
+                        <h3 className="khmer-safe mt-3 text-base font-bold text-foreground group-hover:text-[#EA580C]">
+                          {destTitle}
+                        </h3>
+                        <p className="khmer-safe mt-1 text-xs text-muted-fg">
+                          {media ? tr(media.subtitle) : dest.boarding_address}
+                        </p>
+                      </div>
+                      <div className="mt-4 flex items-center justify-between border-t border-border/70 pt-3 text-xs font-semibold">
+                        <span className="text-foreground tabular-nums">
+                          {tr("From")} <span className="text-[#EA580C]">{formatMoney(dest.from_usd, "USD")}</span>
+                        </span>
+                        <ArrowRight className="h-3.5 w-3.5 text-muted-fg transition-transform group-hover:translate-x-0.5 group-hover:text-[#EA580C]" />
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
-              <div className="mt-4 flex items-center justify-between border-t border-border/70 pt-3 text-xs font-semibold">
-                <span className="text-foreground tabular-nums">
-                  {tr("From")} <span className="text-[#EA580C]">{formatMoney(dest.fromUsd, "USD")}</span>
-                </span>
-                <ArrowRight className="h-3.5 w-3.5 text-muted-fg transition-transform group-hover:translate-x-0.5 group-hover:text-[#EA580C]" />
-              </div>
-            </button>
-          ))}
-        </div>
+            )}
+          </>
+        )}
       </section>
 
-      {/* 7. Route Directory Grids */}
-      <section id="routes" className="mx-auto max-w-7xl space-y-10 px-4 py-12 sm:px-6 lg:px-8">
-        <div>
-          <h2 className="khmer-safe text-xl font-bold text-foreground sm:text-2xl">
-            {tr("Domestic Routes — Cambodia")}
-          </h2>
-          <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-            {DOMESTIC_ROUTES.map((r) => (
-              <button
-                key={r.label}
-                type="button"
-                onClick={() => navigateRoute(r.origin, r.dest)}
-                className="khmer-safe flex items-center justify-between rounded-xl border border-border bg-card px-4 py-3 text-left text-sm font-medium text-foreground transition-colors hover:border-[#EA580C]/50 hover:text-[#EA580C]"
-              >
-                <span>{tr(r.label)}</span>
-                <ArrowRight className="h-3.5 w-3.5 shrink-0 text-muted-fg" />
-              </button>
-            ))}
-          </div>
-        </div>
+      {/* 7. Live Bookable Route Directory (synced from Admin Routes & Stop Calls) */}
+      {(domesticCorridors.length > 0 || regionalCorridors.length > 0) && (
+        <section id="routes" className="mx-auto max-w-7xl space-y-10 px-4 py-12 sm:px-6 lg:px-8">
+          {domesticCorridors.length > 0 && (
+            <div>
+              <h2 className="khmer-safe text-xl font-bold text-foreground sm:text-2xl">
+                {tr("Domestic Routes — Cambodia")}
+              </h2>
+              <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                {domesticCorridors.map((r) => (
+                  <button
+                    key={`${r.route_code}-${r.origin_code}-${r.dest_code}`}
+                    type="button"
+                    onClick={() => navigateRoute(r.origin_code, r.dest_code)}
+                    className="khmer-safe group flex items-center justify-between gap-2 rounded-xl border border-border bg-card px-4 py-3 text-left text-sm font-medium text-foreground transition-colors hover:border-[#EA580C]/50 hover:text-[#EA580C]"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate font-semibold">
+                        {localizePlace(r.origin_name, r.origin_name_km)} → {localizePlace(r.dest_name, r.dest_name_km)}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-muted-fg tabular-nums">
+                        {formatDurationHm(r.duration_minutes)} · {formatMoney(r.starting_fare_usd, "USD")}
+                      </p>
+                    </div>
+                    <ArrowRight className="h-3.5 w-3.5 shrink-0 text-muted-fg transition-transform group-hover:translate-x-0.5 group-hover:text-[#EA580C]" />
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
-        <div>
-          <h2 className="khmer-safe text-xl font-bold text-foreground sm:text-2xl">
-            {tr("Regional & Cross-Border Routes")}
-          </h2>
-          <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-            {REGIONAL_ROUTES.map((r) => (
-              <button
-                key={r.label}
-                type="button"
-                onClick={() => navigateRoute(r.origin, r.dest)}
-                className="khmer-safe flex items-center justify-between rounded-xl border border-border bg-card px-4 py-3 text-left text-sm font-medium text-foreground transition-colors hover:border-[#EA580C]/50 hover:text-[#EA580C]"
-              >
-                <span>{tr(r.label)}</span>
-                <ArrowRight className="h-3.5 w-3.5 shrink-0 text-muted-fg" />
-              </button>
-            ))}
-          </div>
-        </div>
-      </section>
+          {regionalCorridors.length > 0 && (
+            <div>
+              <h2 className="khmer-safe text-xl font-bold text-foreground sm:text-2xl">
+                {tr("Regional & Cross-Border Routes")}
+              </h2>
+              <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                {regionalCorridors.map((r) => (
+                  <button
+                    key={`${r.route_code}-${r.origin_code}-${r.dest_code}`}
+                    type="button"
+                    onClick={() => navigateRoute(r.origin_code, r.dest_code)}
+                    className="khmer-safe group flex items-center justify-between gap-2 rounded-xl border border-border bg-card px-4 py-3 text-left text-sm font-medium text-foreground transition-colors hover:border-[#EA580C]/50 hover:text-[#EA580C]"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate font-semibold">
+                        {localizePlace(r.origin_name, r.origin_name_km)} → {localizePlace(r.dest_name, r.dest_name_km)}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-muted-fg tabular-nums">
+                        {formatDurationHm(r.duration_minutes)} · {formatMoney(r.starting_fare_usd, "USD")}
+                      </p>
+                    </div>
+                    <ArrowRight className="h-3.5 w-3.5 shrink-0 text-muted-fg transition-transform group-hover:translate-x-0.5 group-hover:text-[#EA580C]" />
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* 8. Clean Enterprise Footer & Copyright Bar */}
       <footer className="mt-6 border-t border-border bg-muted/40 text-foreground">
@@ -1010,14 +1109,19 @@ export default function PublicStorefrontPage() {
               <p className="flex items-center gap-2 text-muted-fg">
                 <Mail className="h-4 w-4 text-[#EA580C]" />
                 <span className="khmer-safe">{tr("Email address")}:</span>
-                <a href="mailto:support@obrs.kh" className="font-semibold text-foreground hover:text-[#EA580C]">
-                  support@obrs.kh
+                <a
+                  href={`mailto:${storefrontOp?.email || "support@obrs.kh"}`}
+                  className="font-semibold text-foreground hover:text-[#EA580C]"
+                >
+                  {storefrontOp?.email || "support@obrs.kh"}
                 </a>
               </p>
               <p className="flex items-center gap-2 text-muted-fg">
                 <Phone className="h-4 w-4 text-[#EA580C]" />
                 <span className="khmer-safe">{tr("Phone number")}:</span>
-                <span className="font-semibold text-foreground tabular-nums">(+855) 23 911 911</span>
+                <span className="font-semibold text-foreground tabular-nums">
+                  {storefrontOp?.phone || "(+855) 23 911 911"}
+                </span>
               </p>
             </div>
           </div>

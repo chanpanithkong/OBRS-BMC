@@ -1,6 +1,6 @@
 """M14 Finance/Shifts/Journal, M15 Audit/Reports/Messages/Imports, Dashboard, Settings RBAC, Attachments & System Health."""
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 import gzip
 import json
@@ -549,6 +549,7 @@ async def commit_import_batch(
 # --- Executive Dashboard, Unified Reports, Settings RBAC, Attachments, Notifications & Health ---
 @router.get("/dashboard/summary")
 async def get_dashboard_summary(
+    period: str = "ytd",
     ctx: PrincipalContext = Depends(get_current_principal),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
@@ -556,13 +557,33 @@ async def get_dashboard_summary(
     tid = ctx.tenant_id
     op = (await db.execute(select(Operator).where(Operator.id == tid))).scalar_one()
     bkgs = (await db.execute(select(Booking).where(Booking.tenant_id == tid))).scalars().all()
-    confirmed = [b for b in bkgs if b.status in ("confirmed", "completed")]
-    gross_rev = sum((b.total for b in confirmed if b.currency == "USD"), Decimal("0.00"))
-    refunds = (
+    all_confirmed = [b for b in bkgs if b.status in ("confirmed", "completed")]
+    all_refunds = (
         await db.execute(
             select(Refund).where(Refund.tenant_id == tid, Refund.status.in_(["approved", "submitted", "paid"]))
         )
     ).scalars().all()
+
+    today = utc_now().date()
+    p_norm = (period or "ytd").lower()
+    if p_norm == "today":
+        start_d = today
+    elif p_norm == "7d":
+        start_d = today - timedelta(days=6)
+    elif p_norm == "mtd":
+        start_d = today.replace(day=1)
+    else:
+        p_norm = "ytd"
+        start_d = date(today.year, 1, 1)
+
+    confirmed = [
+        b for b in all_confirmed if (b.origin_service_date and b.origin_service_date >= start_d)
+    ] or all_confirmed
+    refunds = [
+        r for r in all_refunds if (r.created_at and r.created_at.date() >= start_d)
+    ]
+
+    gross_rev = sum((b.total for b in confirmed if b.currency == "USD"), Decimal("0.00"))
     refund_sum = sum((r.amount for r in refunds if r.currency == "USD"), Decimal("0.00"))
 
     trips = (
@@ -583,26 +604,78 @@ async def get_dashboard_summary(
     ).scalars().all()
     tickets = (await db.execute(select(Ticket).where(Ticket.tenant_id == tid))).scalars().all()
 
-    # Channel mix
+    # Channel mix scoped to selected period
     by_channel: dict[str, Decimal] = {}
     for b in confirmed:
         by_channel[b.channel] = by_channel.get(b.channel, Decimal("0.00")) + b.total
 
-    # 7-day trend series
-    today = utc_now().date()
-    series = []
-    for offset in range(-5, 2):
-        d = today + timedelta(days=offset)
-        day_rev = sum((b.total for b in confirmed if b.origin_service_date == d), Decimal("0.00"))
-        day_rfd = sum((r.amount for r in refunds if r.created_at.date() == d), Decimal("0.00"))
-        series.append(
-            {
-                "date": d.isoformat(),
-                "label": d.strftime("%b %d"),
-                "revenue": float(day_rev.quantize(Decimal("0.01"))),
-                "refunds": float(day_rfd.quantize(Decimal("0.01"))),
-            }
-        )
+    # Trajectory series: 12-month buckets for YTD, daily buckets for MTD / 7D / TODAY
+    series: list[dict[str, Any]] = []
+    if p_norm == "ytd":
+        for m_offset in range(-11, 1):
+            yr = today.year
+            mo = today.month + m_offset
+            while mo <= 0:
+                mo += 12
+                yr -= 1
+            m_label = date(yr, mo, 1).strftime("%b")
+            m_rev = sum(
+                (
+                    b.total
+                    for b in all_confirmed
+                    if b.currency == "USD"
+                    and b.origin_service_date
+                    and b.origin_service_date.year == yr
+                    and b.origin_service_date.month == mo
+                ),
+                Decimal("0.00"),
+            )
+            m_rfd = sum(
+                (
+                    r.amount
+                    for r in all_refunds
+                    if r.currency == "USD"
+                    and r.created_at
+                    and r.created_at.date().year == yr
+                    and r.created_at.date().month == mo
+                ),
+                Decimal("0.00"),
+            )
+            series.append(
+                {
+                    "date": f"{yr:04d}-{mo:02d}",
+                    "label": m_label,
+                    "revenue": float(m_rev.quantize(Decimal("0.01"))),
+                    "refunds": float(m_rfd.quantize(Decimal("0.01"))),
+                }
+            )
+    elif p_norm == "mtd":
+        days_count = max((today - start_d).days + 1, 7)
+        for idx in range(days_count):
+            d = start_d + timedelta(days=idx)
+            day_rev = sum((b.total for b in all_confirmed if b.origin_service_date == d), Decimal("0.00"))
+            day_rfd = sum((r.amount for r in all_refunds if r.created_at.date() == d), Decimal("0.00"))
+            series.append(
+                {
+                    "date": d.isoformat(),
+                    "label": d.strftime("%b %d"),
+                    "revenue": float(day_rev.quantize(Decimal("0.01"))),
+                    "refunds": float(day_rfd.quantize(Decimal("0.01"))),
+                }
+            )
+    else:
+        for offset in range(-5, 2):
+            d = today + timedelta(days=offset)
+            day_rev = sum((b.total for b in all_confirmed if b.origin_service_date == d), Decimal("0.00"))
+            day_rfd = sum((r.amount for r in all_refunds if r.created_at.date() == d), Decimal("0.00"))
+            series.append(
+                {
+                    "date": d.isoformat(),
+                    "label": d.strftime("%b %d"),
+                    "revenue": float(day_rev.quantize(Decimal("0.01"))),
+                    "refunds": float(day_rfd.quantize(Decimal("0.01"))),
+                }
+            )
 
     # Upcoming departures load
     trip_cards = []

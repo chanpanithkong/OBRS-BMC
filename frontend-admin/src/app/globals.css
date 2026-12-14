@@ -23,6 +23,12 @@
   --danger-soft: 255 241 242;
   --info: 2 132 199;
   --info-soft: 240 249 255;
+
+  --chart-1: rgb(37 99 235);
+  --chart-2: #d97706;
+  --chart-3: #059669;
+  --chart-4: #e11d48;
+  --chart-5: #7c3aed;
 }
 
 .dark {
@@ -46,54 +52,71 @@
   --danger-soft: 136 19 55;
   --info: 56 189 248;
   --info-soft: 12 74 110;
+
+  --chart-1: rgb(59 130 246);
+  --chart-2: #fbbf24;
+  --chart-3: #34d399;
+  --chart-4: #fb7185;
+  --chart-5: #a78bfa;
 }
 
 /* Accent color presets */
 [data-accent="emerald"] {
   --primary: 5 150 105;
   --accent: 209 250 229;
+  --chart-1: rgb(5 150 105);
 }
 .dark[data-accent="emerald"] {
   --primary: 16 185 129;
   --accent: 6 78 59;
+  --chart-1: rgb(16 185 129);
 }
 [data-accent="violet"] {
   --primary: 124 58 237;
   --accent: 237 233 254;
+  --chart-1: rgb(124 58 237);
 }
 .dark[data-accent="violet"] {
   --primary: 167 139 250;
   --accent: 76 29 149;
+  --chart-1: rgb(167 139 250);
 }
 [data-accent="cyan"] {
   --primary: 8 145 178;
   --accent: 207 250 254;
+  --chart-1: rgb(8 145 178);
 }
 .dark[data-accent="cyan"] {
   --primary: 34 211 238;
   --accent: 22 78 99;
+  --chart-1: rgb(34 211 238);
 }
 [data-accent="amber"] {
   --primary: 217 119 6;
   --accent: 254 243 199;
+  --chart-1: rgb(217 119 6);
 }
 .dark[data-accent="amber"] {
   --primary: 245 158 11;
   --accent: 120 53 15;
+  --chart-1: rgb(245 158 11);
 }
 
-/* Accessible font scaling */
-html[data-text-size="sm"] {
-  font-size: 14px;
-}
-html[data-text-size="md"] {
-  font-size: 16px;
-}
-html[data-text-size="lg"] {
+/* Accessible font scaling (default = 17.5px matching former LG) */
+html {
   font-size: 17.5px;
 }
-html[data-text-size="xl"] {
+html[data-text-size="sm"] {
+  font-size: 15.5px;
+}
+html[data-text-size="md"] {
+  font-size: 17.5px;
+}
+html[data-text-size="lg"] {
   font-size: 19px;
+}
+html[data-text-size="xl"] {
+  font-size: 20.5px;
 }
 
 body {

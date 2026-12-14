@@ -21,6 +21,7 @@ from app.core.deps import (
 from app.core.exceptions import conflict, not_found, unprocessable
 from app.core.security import ensure_utc, utc_now
 from app.models import (
+    Booking,
     BookingItem,
     Calendar,
     Distance,
@@ -30,6 +31,7 @@ from app.models import (
     Layout,
     LegInventory,
     Operator,
+    Promotion,
     Quote,
     Restriction,
     Route,
@@ -79,6 +81,339 @@ async def list_public_stations(
         )
     ).scalars().all()
     return {"operator": serialize_model(op), "items": [serialize_model(s) for s in rows]}
+
+
+@router.get("/public/storefront")
+async def get_public_storefront(
+    operator_code: str | None = Query(default=None),
+    ctx: PrincipalContext | None = Depends(get_optional_principal),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Live storefront aggregation derived from Admin stations, published routes, trips, fares, and promos."""
+    tid = await resolve_public_tenant_id(db, ctx, operator_code)
+    op = (await db.execute(select(Operator).where(Operator.id == tid))).scalar_one()
+    rate = Decimal(str(op.exchange_rate_khr or 4000))
+    now = utc_now()
+    today_local = now.astimezone(ZoneInfo(op.default_zone or settings.DEFAULT_TIMEZONE)).date()
+
+    stations = (
+        await db.execute(
+            select(Station)
+            .where(Station.tenant_id == tid, Station.retired.is_(False))
+            .order_by(Station.code.asc())
+        )
+    ).scalars().all()
+    st_by_id = {s.id: s for s in stations}
+
+    routes = (
+        await db.execute(
+            select(Route)
+            .where(Route.tenant_id == tid, Route.active.is_(True))
+            .order_by(Route.route_code.asc(), Route.revision.desc())
+        )
+    ).scalars().all()
+
+    # Keep latest active revision per route_code
+    latest_routes: list[Route] = []
+    seen_codes: set[str] = set()
+    for rt in routes:
+        if rt.route_code not in seen_codes:
+            seen_codes.add(rt.route_code)
+            latest_routes.append(rt)
+
+    all_calls = (
+        await db.execute(
+            select(StopCall)
+            .where(StopCall.tenant_id == tid)
+            .order_by(StopCall.ordinal.asc())
+        )
+    ).scalars().all()
+    calls_by_route: dict[uuid.UUID, list[StopCall]] = {}
+    for c in all_calls:
+        calls_by_route.setdefault(c.route_id, []).append(c)
+
+    all_dists = (await db.execute(select(Distance).where(Distance.tenant_id == tid))).scalars().all()
+    dist_map: dict[tuple[uuid.UUID, uuid.UUID], Decimal] = {
+        (d.start_call_id, d.end_call_id): Decimal(str(d.distance_km)) for d in all_dists
+    }
+
+    all_fares = (
+        await db.execute(
+            select(FareRule)
+            .where(FareRule.tenant_id == tid, FareRule.valid_from <= today_local + timedelta(days=30))
+            .order_by(FareRule.priority.desc(), FareRule.fare.asc())
+        )
+    ).scalars().all()
+
+    promos = (
+        await db.execute(
+            select(Promotion)
+            .where(
+                Promotion.tenant_id == tid,
+                Promotion.valid_to >= now,
+                Promotion.redeemed_count < Promotion.max_uses,
+            )
+            .order_by(Promotion.discount.desc())
+        )
+    ).scalars().all()
+    top_promo = promos[0] if promos else None
+
+    upcoming_trips = (
+        await db.execute(
+            select(Trip)
+            .where(
+                Trip.tenant_id == tid,
+                Trip.status.in_(["published", "boarding"]),
+                Trip.service_date >= today_local,
+                Trip.sales_paused.is_(False),
+            )
+            .order_by(Trip.service_date.asc(), Trip.scheduled_start.asc())
+        )
+    ).scalars().all()
+
+    trip_ids = [t.id for t in upcoming_trips]
+    tcs_by_trip: dict[uuid.UUID, dict[uuid.UUID, TripCall]] = {}
+    inv_by_trip: dict[uuid.UUID, list[LegInventory]] = {}
+    seats_by_layout: dict[uuid.UUID, list[Seat]] = {}
+    holds_map: dict[uuid.UUID, Hold] = {}
+
+    if trip_ids:
+        tcs = (await db.execute(select(TripCall).where(TripCall.trip_id.in_(trip_ids)))).scalars().all()
+        for tc in tcs:
+            tcs_by_trip.setdefault(tc.trip_id, {})[tc.call_id] = tc
+
+        invs = (await db.execute(select(LegInventory).where(LegInventory.trip_id.in_(trip_ids)))).scalars().all()
+        hold_ids = {c.hold_id for c in invs if c.hold_id}
+        if hold_ids:
+            for h in (await db.execute(select(Hold).where(Hold.id.in_(hold_ids)))).scalars().all():
+                holds_map[h.id] = h
+        for c in invs:
+            inv_by_trip.setdefault(c.trip_id, []).append(c)
+
+        layout_ids = list({t.layout_id for t in upcoming_trips})
+        all_seats = (
+            await db.execute(select(Seat).where(Seat.layout_id.in_(layout_ids), Seat.sellable.is_(True)))
+        ).scalars().all()
+        for s in all_seats:
+            seats_by_layout.setdefault(s.layout_id, []).append(s)
+
+    # Real historical + active booking popularity per route_id (no traveler PII exposed)
+    trip_to_route: dict[uuid.UUID, uuid.UUID] = {}
+    for tr_row in (await db.execute(select(Trip.id, Trip.route_id).where(Trip.tenant_id == tid))).all():
+        trip_to_route[tr_row[0]] = tr_row[1]
+
+    route_bookings: dict[uuid.UUID, int] = {}
+    bk_rows = (
+        await db.execute(
+            select(BookingItem.trip_id)
+            .join(Booking, Booking.id == BookingItem.booking_id)
+            .where(BookingItem.tenant_id == tid, Booking.status.in_(["confirmed", "completed"]))
+        )
+    ).all()
+    for (tr_id,) in bk_rows:
+        r_id = trip_to_route.get(tr_id)
+        if r_id:
+            route_bookings[r_id] = route_bookings.get(r_id, 0) + 1
+
+    # Helper: best fare & seats available for a trip/segment
+    def _segment_fares(route_id: uuid.UUID, from_call_id: uuid.UUID, to_call_id: uuid.UUID) -> tuple[Decimal, Decimal | None]:
+        seg = [
+            f
+            for f in all_fares
+            if f.route_id == route_id and f.start_call_id == from_call_id and f.end_call_id == to_call_id
+        ]
+        std = [Decimal(str(f.fare)) for f in seg if str(f.seat_class).upper() == "STANDARD"]
+        vip = [Decimal(str(f.fare)) for f in seg if str(f.seat_class).upper() == "VIP"]
+        all_vals = [Decimal(str(f.fare)) for f in seg]
+        min_std = min(std) if std else (min(all_vals) if all_vals else Decimal("12.00"))
+        min_vip = min(vip) if vip else None
+        return min_std, min_vip
+
+    def _free_seats_count(tr: Trip, from_ord: int, to_ord: int) -> int:
+        req_legs = set(range(from_ord, to_ord))
+        seats = seats_by_layout.get(tr.layout_id, [])
+        cells = inv_by_trip.get(tr.id, [])
+        cell_state: dict[tuple[uuid.UUID, int], str] = {}
+        for c in cells:
+            if c.leg_no not in req_legs:
+                continue
+            st_code = c.state_code
+            if st_code == "held" and c.hold_id:
+                h_obj = holds_map.get(c.hold_id)
+                if not h_obj or h_obj.status in ("expired", "released") or (ensure_utc(h_obj.expires_at) or now) <= now:
+                    st_code = "free"
+            cell_state[(c.seat_id, c.leg_no)] = st_code
+        return sum(1 for s in seats if all(cell_state.get((s.id, ln), "free") == "free" for ln in req_legs))
+
+    corridors: list[dict[str, Any]] = []
+    flash_deals: list[dict[str, Any]] = []
+    dest_stats: dict[str, dict[str, Any]] = {}
+    seen_corridor_pairs: set[tuple[str, str]] = set()
+    seen_deal_keys: set[tuple[uuid.UUID, uuid.UUID, uuid.UUID]] = set()
+
+    trips_by_route: dict[uuid.UUID, list[Trip]] = {}
+    for tr in upcoming_trips:
+        trips_by_route.setdefault(tr.route_id, []).append(tr)
+
+    for rt in latest_routes:
+        sc_list = calls_by_route.get(rt.id, [])
+        r_trips = trips_by_route.get(rt.id, [])
+        for i, oc in enumerate(sc_list):
+            if not oc.pickup or oc.station_id not in st_by_id:
+                continue
+            st_o = st_by_id[oc.station_id]
+            for dc in sc_list[i + 1 :]:
+                if not dc.dropoff or dc.station_id not in st_by_id:
+                    continue
+                st_d = st_by_id[dc.station_id]
+                if st_o.id == st_d.id:
+                    continue
+
+                min_fare, vip_fare = _segment_fares(rt.id, oc.id, dc.id)
+                # Compute duration from next upcoming trip if available, else estimate from leg distance
+                duration_mins = 0
+                next_pickup = None
+                for tr in r_trips:
+                    tc_map = tcs_by_trip.get(tr.id, {})
+                    tc_o = tc_map.get(oc.id)
+                    tc_d = tc_map.get(dc.id)
+                    if tc_o and tc_d:
+                        dep_u = ensure_utc(tc_o.revised_departure or tc_o.departure_at)
+                        arr_u = ensure_utc(tc_d.arrival_at)
+                        if dep_u and arr_u and arr_u > dep_u:
+                            duration_mins = int((arr_u - dep_u).total_seconds() // 60)
+                            next_pickup = tc_o.pickup_local_date.isoformat()
+                            break
+                if duration_mins <= 0:
+                    total_km = Decimal("0")
+                    for k in range(i, sc_list.index(dc)):
+                        total_km += dist_map.get((sc_list[k].id, sc_list[k + 1].id), Decimal("0"))
+                    duration_mins = max(int((total_km / Decimal("65")) * Decimal("60")), 60) if total_km > 0 else 180
+
+                is_cross_border = (
+                    (st_o.zone or "Asia/Phnom_Penh") != "Asia/Phnom_Penh"
+                    or (st_d.zone or "Asia/Phnom_Penh") != "Asia/Phnom_Penh"
+                )
+                pair_key = (st_o.code, st_d.code)
+                if pair_key not in seen_corridor_pairs:
+                    seen_corridor_pairs.add(pair_key)
+                    corridors.append(
+                        {
+                            "route_id": str(rt.id),
+                            "route_code": rt.route_code,
+                            "origin_code": st_o.code,
+                            "origin_name": st_o.display_name,
+                            "origin_name_km": st_o.display_name_km,
+                            "dest_code": st_d.code,
+                            "dest_name": st_d.display_name,
+                            "dest_name_km": st_d.display_name_km,
+                            "duration_minutes": duration_mins,
+                            "starting_fare_usd": str(min_fare.quantize(Decimal("0.01"))),
+                            "starting_fare_khr": str((min_fare * rate).quantize(Decimal("1"))),
+                            "vip_fare_usd": str(vip_fare.quantize(Decimal("0.01"))) if vip_fare is not None else None,
+                            "upcoming_trip_count": len(r_trips),
+                            "next_pickup_date": next_pickup,
+                            "is_cross_border": is_cross_border,
+                            "is_full_corridor": oc.ordinal == sc_list[0].ordinal and dc.ordinal == sc_list[-1].ordinal,
+                        }
+                    )
+
+                # Aggregate Trending Destination metrics for st_d (align fare & duration with primary_origin_code)
+                d_entry = dest_stats.get(st_d.code)
+                score = len(r_trips) * 3 + route_bookings.get(rt.id, 0) + (2 if oc.ordinal == 1 else 0)
+                if not d_entry:
+                    dest_stats[st_d.code] = {
+                        "dest_code": st_d.code,
+                        "display_name": st_d.display_name,
+                        "display_name_km": st_d.display_name_km,
+                        "boarding_address": st_d.boarding_address,
+                        "primary_origin_code": st_o.code,
+                        "from_usd": min_fare,
+                        "duration_minutes": duration_mins,
+                        "upcoming_trips": len(r_trips),
+                        "popularity_score": score,
+                        "is_cross_border": is_cross_border,
+                    }
+                else:
+                    if oc.ordinal == 1:
+                        d_entry["primary_origin_code"] = st_o.code
+                        d_entry["from_usd"] = min_fare
+                        d_entry["duration_minutes"] = duration_mins
+                    elif d_entry["primary_origin_code"] == st_o.code and min_fare < d_entry["from_usd"]:
+                        d_entry["from_usd"] = min_fare
+                    d_entry["upcoming_trips"] = max(d_entry["upcoming_trips"], len(r_trips))
+                    d_entry["popularity_score"] += score
+
+                # Candidate Flash Deals from live upcoming trips
+                for tr in r_trips[:3]:
+                    deal_key = (tr.id, oc.id, dc.id)
+                    if deal_key in seen_deal_keys:
+                        continue
+                    tc_map = tcs_by_trip.get(tr.id, {})
+                    tc_o = tc_map.get(oc.id)
+                    tc_d = tc_map.get(dc.id)
+                    if not tc_o or not tc_d:
+                        continue
+                    free_seats = _free_seats_count(tr, oc.ordinal, dc.ordinal)
+                    if free_seats < 1:
+                        continue
+                    seen_deal_keys.add(deal_key)
+                    tz_o = ZoneInfo(st_o.zone or settings.DEFAULT_TIMEZONE)
+                    dep_u = ensure_utc(tc_o.revised_departure or tc_o.departure_at) or now
+                    promo_disc = Decimal(str(top_promo.discount)) if top_promo else Decimal("0.00")
+                    sale_usd = max(min_fare - promo_disc, Decimal("1.00"))
+                    orig_usd = min_fare if promo_disc > 0 else min_fare
+                    flash_deals.append(
+                        {
+                            "id": f"{tr.id}-{oc.ordinal}-{dc.ordinal}",
+                            "trip_id": str(tr.id),
+                            "from_call_id": str(oc.id),
+                            "to_call_id": str(dc.id),
+                            "service_code": tr.service_code,
+                            "route_title": f"{st_o.display_name} to {st_d.display_name}",
+                            "origin_code": st_o.code,
+                            "origin_name": st_o.display_name,
+                            "origin_name_km": st_o.display_name_km,
+                            "dest_code": st_d.code,
+                            "dest_name": st_d.display_name,
+                            "dest_name_km": st_d.display_name_km,
+                            "corridor_badge": f"{st_o.code} → {st_d.code}",
+                            "pickup_date": tc_o.pickup_local_date.isoformat(),
+                            "departure_local_time": dep_u.astimezone(tz_o).strftime("%H:%M"),
+                            "valid_until": top_promo.valid_to.date().isoformat() if top_promo else (today_local + timedelta(days=30)).isoformat(),
+                            "promo_code": top_promo.promo_code if top_promo else None,
+                            "orig_usd": float(orig_usd.quantize(Decimal("0.01"))),
+                            "sale_usd": float(sale_usd.quantize(Decimal("0.01"))),
+                            "available_seats": free_seats,
+                            "is_full_corridor": oc.ordinal == sc_list[0].ordinal and dc.ordinal == sc_list[-1].ordinal,
+                        }
+                    )
+
+    # Sort flash deals: prefer full-corridor express departures with soonest dates & most open seats
+    flash_deals.sort(key=lambda d: (not d["is_full_corridor"], d["pickup_date"], d["departure_local_time"]))
+
+    trending_destinations = sorted(
+        [
+            {
+                **v,
+                "from_usd": float(Decimal(str(v["from_usd"])).quantize(Decimal("0.01"))),
+                "from_khr": float((Decimal(str(v["from_usd"])) * rate).quantize(Decimal("1"))),
+            }
+            for v in dest_stats.values()
+        ],
+        key=lambda x: (-x["popularity_score"], x["from_usd"]),
+    )
+
+    corridors.sort(key=lambda c: (c["is_cross_border"], not c["is_full_corridor"], -c["upcoming_trip_count"]))
+
+    return {
+        "operator": serialize_model(op),
+        "stations": [serialize_model(s) for s in stations],
+        "active_promo": serialize_model(top_promo) if top_promo else None,
+        "flash_deals": flash_deals[:4],
+        "trending_destinations": trending_destinations,
+        "corridors": corridors,
+    }
 
 
 @router.post("/routes/{id}/publish")

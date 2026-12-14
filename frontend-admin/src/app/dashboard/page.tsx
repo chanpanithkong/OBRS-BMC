@@ -1,52 +1,60 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
   ArrowRight,
   Bus,
-  CheckCircle2,
-  Compass,
   DollarSign,
-  FileBarChart2,
-  LayoutDashboard,
   QrCode,
+  Receipt,
   RefreshCw,
   Ticket,
+  TrendingUp,
   Wallet,
 } from "lucide-react";
 import { useAuth } from "@/components/auth-provider";
+import { Donut, TrendChart } from "@/components/charts";
 import { DashboardContentSkeleton } from "@/components/skeletons";
-import {
-  Badge,
-  Button,
-  PageHeader,
-  Section,
-  StatCard,
-  statusToTone,
-  TableEmpty,
-  Th,
-} from "@/components/ui";
+import { Badge, Button, Section, StatCard, statusToTone, TableEmpty, Tooltip } from "@/components/ui";
 import { apiFetch, formatDualMoney, formatMoney } from "@/lib/api";
+
+function greetingKey() {
+  const h = new Date().getHours();
+  return h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
+}
 
 export default function DashboardPage() {
   const router = useRouter();
-  const { authenticated, principalType, user, operator, tr, trStatus } = useAuth();
+  const {
+    authenticated,
+    principalType,
+    roleCode,
+    user,
+    operator,
+    activeStation,
+    locale,
+    tr,
+    trStatus,
+  } = useAuth();
+
   const [data, setData] = useState<any | null>(null);
+  const [period, setPeriod] = useState<"today" | "7d" | "mtd" | "ytd">("ytd");
   const [loading, setLoading] = useState(true);
 
-  const loadSummary = async () => {
+  const loadSummary = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await apiFetch("/dashboard/summary");
+      const res = await apiFetch(`/dashboard/summary?period=${period}`);
       setData(res);
     } catch {
       setData(null);
     } finally {
       setLoading(false);
     }
-  };
+  }, [period]);
 
   useEffect(() => {
     if (!authenticated) return;
@@ -55,7 +63,7 @@ export default function DashboardPage() {
       return;
     }
     loadSummary();
-  }, [authenticated, principalType, router]);
+  }, [authenticated, principalType, router, loadSummary]);
 
   if (!authenticated || principalType !== "staff") {
     return <DashboardContentSkeleton />;
@@ -68,303 +76,405 @@ export default function DashboardPage() {
   const kpis = data?.kpis || {};
   const rate = Number(data?.operator?.exchange_rate_khr || operator?.exchange_rate_khr || 4000);
   const series: any[] = data?.series || [];
-  const maxSeriesVal = Math.max(...series.map((s) => Math.max(s.revenue || 0, s.refunds || 0)), 25);
   const channelMix: any[] = data?.channel_mix || [];
-  const totalMix = channelMix.reduce((acc, c) => acc + Number(c.amount || 0), 0) || 1;
+  const totalMix = channelMix.reduce((acc, c) => acc + Number(c.amount || 0), 0);
+  const translatedMix = channelMix.map((c) => ({
+    name: tr(String(c.channel || "WEB")),
+    value: Number(c.amount || 0),
+  }));
+
+  const grossUsd = Number(kpis.gross_revenue_usd || 0);
+  const refundsUsd = Number(kpis.refunds_usd || 0);
+  const netCollectionsUsd = Math.max(grossUsd - refundsUsd, 0);
+
+  const openCases = Number(kpis.open_reconciliation_cases || 0);
+  const openShifts = Number(kpis.open_cash_shifts || 0);
+  const activeHolds = Number(kpis.active_holds || 0);
+  const hasAttention = openCases > 0 || openShifts > 0 || activeHolds > 0;
+
+  const dateLocale = locale === "km" ? "km-KH" : locale === "zh" ? "zh-CN" : "en-US";
+  const todayFormatted = new Date().toLocaleDateString(dateLocale, {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+  });
+
+  const activeStationLabel =
+    locale === "km" && activeStation?.display_name_km
+      ? activeStation.display_name_km
+      : tr(activeStation?.display_name || "Phnom Penh Central Terminal");
+
+  const operatorLabel =
+    locale === "km" && (data?.operator?.display_name_km || operator?.display_name_km)
+      ? data?.operator?.display_name_km || operator?.display_name_km
+      : tr(data?.operator?.display_name || operator?.display_name || "ICT BMC Mekong Express Lines");
 
   return (
-    <div className="space-y-6">
-      <PageHeader
-        icon={<LayoutDashboard className="h-5 w-5" />}
-        title="Executive Operations Dashboard"
-        subtitle="Real-time seat-leg load, dual-currency collections, counter tills, and reconciliation health"
-        action={
-          <>
-            <Button variant="outline" size="sm" onClick={loadSummary}>
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-              {tr("Refresh")}
-            </Button>
-            <Button variant="secondary" size="sm" onClick={() => router.push("/ops/scans")}>
-              <QrCode className="h-3.5 w-3.5" />
-              {tr("Gate Scanner")}
-            </Button>
-            <Button variant="primary" size="sm" onClick={() => router.push("/ops/counter-sales")}>
-              <Wallet className="h-3.5 w-3.5" />
-              {tr("Counter Cash Sale")}
-            </Button>
-          </>
-        }
-      />
+    <div className="space-y-5">
+      {/* GMS-Style Executive Command Header */}
+      <div className="relative overflow-hidden rounded-xl border border-border bg-card p-5 shadow-[0_1px_2px_0_rgb(0_0_0/0.04)] sm:p-6">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -right-16 -top-20 h-64 w-64 rounded-full bg-primary/[0.06] blur-3xl"
+        />
+        <div className="relative flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-fg">
+              <span className="font-medium text-foreground">{todayFormatted}</span>
+              <span>·</span>
+              <span className="khmer-safe">{tr(greetingKey())}</span>
+              <Badge tone="primary">{roleCode || "STAFF"}</Badge>
+              <Badge tone={data?.operator?.sales_enabled !== false ? "success" : "danger"} dot>
+                {data?.operator?.sales_enabled !== false ? "Sales Active" : "Sales Suspended"}
+              </Badge>
+            </div>
+            <h1 className="khmer-safe text-2xl font-semibold tracking-tight text-foreground">
+              {user?.full_name || user?.email}
+            </h1>
+            <p className="khmer-safe text-xs text-muted-fg">
+              {activeStationLabel} · {operatorLabel} ·{" "}
+              <b className="font-mono font-semibold text-foreground tabular-nums">
+                $1 = ៛{Math.round(rate).toLocaleString("en-US")}
+              </b>
+            </p>
+          </div>
 
-      {/* Welcome & Snapshot Freshness Banner (NFR-45) */}
-      <div className="flex flex-col gap-3 rounded-2xl border border-primary/20 bg-accent/50 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <p className="khmer-safe text-sm font-bold text-foreground">
-            {tr("Welcome back")}, {user?.full_name || user?.email}
-          </p>
-          <p className="khmer-safe mt-0.5 text-xs text-muted-fg">
-            {data?.operator?.display_name || operator?.display_name} · {tr("Snapshot Cutoff")}:{" "}
-            <span className="font-mono tabular-nums">
-              {data?.cutoff_at ? new Date(data.cutoff_at).toLocaleTimeString() : "Live"}
-            </span>
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge tone={data?.operator?.sales_enabled !== false ? "success" : "danger"} dot>
-            {data?.operator?.sales_enabled !== false ? "Sales Active" : "Sales Suspended"}
-          </Badge>
-          <Badge tone="info">Freshness Lag 0s</Badge>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex h-9 items-stretch rounded-lg border border-border bg-muted/40 p-0.5 shadow-2xs">
+              {(["today", "7d", "mtd", "ytd"] as const).map((p) => (
+                <Tooltip
+                  key={p}
+                  content={
+                    p === "today"
+                      ? tr("Today's KPIs")
+                      : p === "7d"
+                        ? tr("Last 7 days")
+                        : p === "mtd"
+                          ? tr("Month to date")
+                          : tr("Year to date")
+                  }
+                  side="bottom"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setPeriod(p)}
+                    className={`inline-flex cursor-pointer items-center justify-center rounded-md px-3 text-xs font-semibold leading-none transition-all ${
+                      period === p
+                        ? "bg-primary text-primary-fg shadow-2xs"
+                        : "text-muted-fg hover:bg-card hover:text-foreground"
+                    }`}
+                  >
+                    {p.toUpperCase()}
+                  </button>
+                </Tooltip>
+              ))}
+            </div>
+
+            <Link href="/ops/counter-sales" className="inline-flex">
+              <Button
+                variant="primary"
+                size="sm"
+                className="h-9 !min-h-0 py-0"
+                tooltip={tr("Assisted Station Counter Cash Sale")}
+                tooltipSide="bottom"
+              >
+                <Wallet className="h-3.5 w-3.5" />
+                {tr("Counter Cash Sale")}
+              </Button>
+            </Link>
+            <Link href="/ops/scans" className="inline-flex">
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-9 !min-h-0 py-0"
+                tooltip={tr("Connected Gate Boarding Scanner")}
+                tooltipSide="bottom"
+              >
+                <QrCode className="h-3.5 w-3.5" />
+                {tr("Gate Scanner")}
+              </Button>
+            </Link>
+            <Link href="/ops/shifts" className="inline-flex">
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-9 !min-h-0 py-0"
+                tooltip={tr("Cash Shifts & Accounting Export")}
+                tooltipSide="bottom"
+              >
+                {tr("Cash Shifts")}
+              </Button>
+            </Link>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-9 w-9 !min-h-0 !px-0 py-0"
+              onClick={loadSummary}
+              aria-label={tr("Refresh")}
+              tooltip={tr("Refresh")}
+              tooltipSide="bottom"
+            >
+              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+            </Button>
+          </div>
         </div>
       </div>
 
-      {/* 5 Executive KPI Cards */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
-        <StatCard
-          label="Gross Collections"
-          value={formatMoney(kpis.gross_revenue_usd || 0, "USD")}
-          subvalue={`៛${Number(kpis.gross_revenue_khr || 0).toLocaleString("en-US")}`}
-          icon={<DollarSign className="h-5 w-5" />}
-          accent="success"
-        />
-        <StatCard
-          label="Confirmed Bookings"
-          value={kpis.confirmed_bookings ?? 0}
-          subvalue={`${tr("Active Holds")}: ${kpis.active_holds ?? 0}`}
-          icon={<Ticket className="h-5 w-5" />}
-          accent="primary"
-        />
-        <StatCard
-          label="Issued & Boarded"
-          value={`${kpis.boarded_tickets ?? 0} / ${kpis.issued_tickets ?? 0}`}
-          subvalue="Boarded vs Active Tickets"
-          icon={<CheckCircle2 className="h-5 w-5" />}
-          accent="info"
-        />
-        <StatCard
-          label="Published Departures"
-          value={kpis.published_trips ?? 0}
-          subvalue="Shared Web & Counter Inventory"
-          icon={<Bus className="h-5 w-5" />}
-          accent="primary"
-        />
-        <StatCard
-          label="Open Shifts & Cases"
-          value={`${kpis.open_cash_shifts ?? 0} · ${kpis.open_reconciliation_cases ?? 0}`}
-          subvalue="Active Tills · Open Variance Cases"
-          icon={<AlertTriangle className="h-5 w-5" />}
-          accent={(kpis.open_reconciliation_cases || 0) > 0 ? "warning" : "success"}
-        />
-      </div>
+      {/* Compact Action-Required Strip (GMS Style) */}
+      {hasAttention && (
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card px-4 py-2.5 text-xs shadow-2xs">
+          <span className="khmer-safe inline-flex items-center gap-1.5 font-semibold text-foreground">
+            <AlertTriangle className="h-3.5 w-3.5 text-warning" />
+            {tr("Needs Attention")}:
+          </span>
+          {openCases > 0 && (
+            <Link href="/ops/reconciliation-cases">
+              <Badge tone="danger" dot className="cursor-pointer hover:opacity-85">
+                {`${openCases} ${tr("Reconciliation Cases")}`}
+              </Badge>
+            </Link>
+          )}
+          {openShifts > 0 && (
+            <Link href="/ops/shifts">
+              <Badge tone="warning" dot className="cursor-pointer hover:opacity-85">
+                {`${openShifts} ${tr("Cash Shifts")}`}
+              </Badge>
+            </Link>
+          )}
+          {activeHolds > 0 && (
+            <Link href="/ops/holds">
+              <Badge tone="info" dot className="cursor-pointer hover:opacity-85">
+                {`${activeHolds} ${tr("Active Holds")}`}
+              </Badge>
+            </Link>
+          )}
+        </div>
+      )}
 
-      {/* Dual-Series Revenue vs Refunds Chart + Channel Mix */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+      {/* Primary 4-Card KPI Grid (GMS Style) */}
+      <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <Link href="/ops/settlements" className="block">
+          <StatCard
+            label="Gross Collections"
+            value={formatMoney(grossUsd, "USD")}
+            subvalue={`៛${Number(kpis.gross_revenue_khr || 0).toLocaleString("en-US")}`}
+            accent="success"
+            icon={<DollarSign className="h-4 w-4" />}
+            footer={
+              <span className="flex items-center justify-between">
+                <span>{tr("Approved Refunds")}</span>
+                <b className="font-mono text-foreground tabular-nums">{formatMoney(refundsUsd, "USD")}</b>
+              </span>
+            }
+          />
+        </Link>
+
+        <Link href="/reports" className="block">
+          <StatCard
+            label="Confirmed Revenue"
+            value={formatMoney(netCollectionsUsd, "USD")}
+            subvalue={`៛${Math.round(netCollectionsUsd * rate).toLocaleString("en-US")}`}
+            accent="info"
+            icon={<TrendingUp className="h-4 w-4" />}
+            footer={
+              <span className="flex items-center justify-between">
+                <span>{tr("Open Shifts & Cases")}</span>
+                <b className="font-mono text-foreground tabular-nums">
+                  {openShifts} · {openCases}
+                </b>
+              </span>
+            }
+          />
+        </Link>
+
+        <Link href="/ops/bookings" className="block">
+          <StatCard
+            label="Confirmed Bookings"
+            value={kpis.confirmed_bookings ?? 0}
+            subvalue={`${tr("Active Holds")}: ${activeHolds}`}
+            accent="primary"
+            icon={<Ticket className="h-4 w-4" />}
+            footer={
+              <span className="flex items-center justify-between">
+                <span>{tr("Issued & Boarded")}</span>
+                <b className="font-mono text-foreground tabular-nums">
+                  {kpis.boarded_tickets ?? 0} / {kpis.issued_tickets ?? 0}
+                </b>
+              </span>
+            }
+          />
+        </Link>
+
+        <Link href="/ops/trips" className="block">
+          <StatCard
+            label="Published Departures"
+            value={kpis.published_trips ?? 0}
+            subvalue="Shared Web & Counter Inventory"
+            accent={openCases > 0 ? "warning" : "success"}
+            icon={<Bus className="h-4 w-4" />}
+            footer={
+              <span className="flex items-center justify-between">
+                <span>{tr("Snapshot Cutoff")}</span>
+                <b className="font-mono text-foreground tabular-nums">
+                  {data?.cutoff_at ? new Date(data.cutoff_at).toLocaleTimeString() : "Live"}
+                </b>
+              </span>
+            }
+          />
+        </Link>
+      </section>
+
+      {/* Analytics Charts Row — Exact GMS Recharts AreaChart + Donut */}
+      <div className="grid gap-4 xl:grid-cols-3">
         <Section
           title="Collections vs Refunds by Service Date"
           description="7-day dual-series trend across web and station counter channels (USD)"
-          className="lg:col-span-8"
+          className="xl:col-span-2"
           actions={
-            <Button variant="ghost" size="sm" onClick={() => router.push("/reports")}>
-              <FileBarChart2 className="h-3.5 w-3.5" />
-              {tr("Open Report Explorer")}
-            </Button>
+            <Link
+              href="/reports"
+              className="khmer-safe inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+            >
+              {tr("Open Report Explorer")} <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
           }
         >
-          <div className="space-y-4">
-            <div className="flex items-center gap-4 text-xs text-muted-fg">
-              <span className="khmer-safe inline-flex items-center gap-1.5">
-                <span className="h-2.5 w-2.5 rounded-xs bg-primary" />
-                {tr("Confirmed Revenue")}
-              </span>
-              <span className="khmer-safe inline-flex items-center gap-1.5">
-                <span className="h-2.5 w-2.5 rounded-xs bg-danger" />
-                {tr("Approved Refunds")}
-              </span>
-            </div>
-            <div className="grid h-48 grid-cols-7 items-end gap-3 border-b border-border pt-6 pb-2">
-              {series.map((pt) => {
-                const revPct = Math.max(Math.round(((pt.revenue || 0) / maxSeriesVal) * 100), pt.revenue > 0 ? 10 : 3);
-                const rfdPct = Math.max(Math.round(((pt.refunds || 0) / maxSeriesVal) * 100), pt.refunds > 0 ? 8 : 0);
-                return (
-                  <div key={pt.date} className="flex h-full flex-col items-center justify-end gap-1.5">
-                    <div className="flex h-36 w-full items-end justify-center gap-1.5">
-                      <div
-                        style={{ height: `${revPct}%` }}
-                        title={`$${pt.revenue}`}
-                        className="w-4 rounded-t-md bg-primary transition-all sm:w-5"
-                      />
-                      {rfdPct > 0 && (
-                        <div
-                          style={{ height: `${rfdPct}%` }}
-                          title={`$${pt.refunds}`}
-                          className="w-3 rounded-t-md bg-danger transition-all sm:w-4"
-                        />
-                      )}
-                    </div>
-                    <span className="text-[11px] font-medium text-muted-fg tabular-nums">{pt.label}</span>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
+          <TrendChart
+            data={series}
+            xKey="label"
+            series={[
+              { key: "revenue", label: tr("Confirmed Revenue") },
+              { key: "refunds", label: tr("Approved Refunds") },
+            ]}
+          />
         </Section>
 
         <Section
           title="Revenue Mix by Sales Channel"
           description="Shared inventory distribution across channels"
-          className="lg:col-span-4"
+          actions={
+            <Link
+              href="/ops/bookings"
+              className="khmer-safe inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+            >
+              {tr("All Bookings")} <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+          }
         >
           {channelMix.length === 0 ? (
             <TableEmpty message="No confirmed sales recorded yet" />
           ) : (
-            <div className="space-y-4">
-              {channelMix.map((ch) => {
-                const pct = Math.round((Number(ch.amount) / totalMix) * 100);
-                return (
-                  <div key={ch.channel} className="space-y-1.5">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="khmer-safe font-semibold text-foreground">{tr(ch.channel)}</span>
-                      <span className="font-semibold text-foreground tabular-nums">
-                        {formatDualMoney(ch.amount, rate)} ({pct}%)
-                      </span>
-                    </div>
-                    <div className="h-2.5 w-full overflow-hidden rounded-full bg-muted">
-                      <div
-                        style={{ width: `${pct}%` }}
-                        className="h-full rounded-full bg-primary transition-all"
-                      />
-                    </div>
-                  </div>
-                );
-              })}
-              <div className="mt-4 rounded-xl border border-border bg-muted/30 p-3 text-xs text-muted-fg">
-                <p className="khmer-safe font-medium text-foreground">{tr("Quick Counter & Shift Shortcuts")}</p>
-                <div className="mt-2 flex flex-wrap gap-2">
-                  <Button variant="outline" size="sm" onClick={() => router.push("/ops/counter-sales")}>
-                    <Wallet className="h-3.5 w-3.5" />
-                    {tr("Counter POS")}
-                  </Button>
-                  <Button variant="outline" size="sm" onClick={() => router.push("/ops/shifts")}>
-                    {tr("Cash Shifts")}
-                  </Button>
-                </div>
-              </div>
-            </div>
+            <Donut
+              data={translatedMix}
+              centre={formatMoney(totalMix, "USD")}
+              sub={tr("Total")}
+            />
           )}
         </Section>
       </div>
 
-      {/* Upcoming Departures Leg Load + Recent Reservations */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+      {/* Operations & Finance Bento Row (GMS List Card Pattern) */}
+      <div className="grid gap-4 xl:grid-cols-2">
         <Section
           title="Departure Seat-Leg Load Queue"
           description="Live seat occupancy across active intercity departures"
           flush
-          className="lg:col-span-5"
           actions={
-            <Button variant="ghost" size="sm" onClick={() => router.push("/ops/trips")}>
-              {tr("All Trips")}
-              <ArrowRight className="h-3.5 w-3.5" />
-            </Button>
+            <Link
+              href="/ops/trips"
+              className="khmer-safe inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+            >
+              {tr("All Trips")} <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
           }
         >
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead>
-                <tr>
-                  <Th>Service</Th>
-                  <Th>Date</Th>
-                  <Th>Status</Th>
-                  <Th align="right">Leg Load</Th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border">
-                {(data?.departures || []).length === 0 ? (
-                  <tr>
-                    <td colSpan={4}>
-                      <TableEmpty message="No departures scheduled" />
-                    </td>
-                  </tr>
-                ) : (
-                  data.departures.map((d: any) => (
-                    <tr
-                      key={d.id}
-                      onClick={() => router.push(`/ops/trips/${d.id}`)}
-                      className="cursor-pointer transition-colors hover:bg-card-hover"
-                    >
-                      <td className="px-4 py-3 font-mono text-xs font-bold text-primary">{d.service_code}</td>
-                      <td className="px-4 py-3 text-xs text-muted-fg tabular-nums">{d.service_date}</td>
-                      <td className="px-4 py-3">
+          {(data?.departures || []).length === 0 ? (
+            <TableEmpty message="No departures scheduled" />
+          ) : (
+            <ul className="divide-y divide-border">
+              {(data?.departures || []).map((d: any) => {
+                const pct = Math.min(100, Math.max(0, Number(d.load_percent || 0)));
+                return (
+                  <li
+                    key={d.id}
+                    onClick={() => router.push(`/ops/trips/${d.id}`)}
+                    className="flex cursor-pointer items-center gap-3 px-5 py-3 text-sm transition-colors hover:bg-muted/35"
+                  >
+                    <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-accent text-primary">
+                      <Bus className="h-4 w-4" />
+                    </span>
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-xs font-bold text-primary">{d.service_code}</span>
+                        <span className="text-xs text-muted-fg tabular-nums">{d.service_date}</span>
                         <Badge tone={statusToTone(d.status)} dot>
                           {trStatus(d.status)}
                         </Badge>
-                      </td>
-                      <td className="px-4 py-3 text-right text-xs font-semibold tabular-nums">
-                        {d.occupied_legs}/{d.sellable_legs} ({d.load_percent}%)
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <div className="h-1.5 max-w-48 flex-1 overflow-hidden rounded-full bg-muted">
+                          <div
+                            className="h-full rounded-full bg-primary transition-all"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                        <span className="font-mono text-[11px] text-muted-fg tabular-nums">
+                          {d.occupied_legs}/{d.sellable_legs}
+                        </span>
+                      </div>
+                    </div>
+                    <span className="text-right font-mono text-xs font-bold text-foreground tabular-nums">
+                      {pct}%
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
         </Section>
 
         <Section
           title="Recent Reservations Feed"
           description="Live web, guest, and assisted counter PNRs"
           flush
-          className="lg:col-span-7"
           actions={
-            <Button variant="ghost" size="sm" onClick={() => router.push("/ops/bookings")}>
-              {tr("All Bookings")}
-              <ArrowRight className="h-3.5 w-3.5" />
-            </Button>
+            <Link
+              href="/ops/bookings"
+              className="khmer-safe inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+            >
+              {tr("All Bookings")} <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
           }
         >
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead>
-                <tr>
-                  <Th>PNR</Th>
-                  <Th>Channel</Th>
-                  <Th>Service Date</Th>
-                  <Th>Status</Th>
-                  <Th align="right">Amount</Th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border">
-                {(data?.recent_bookings || []).length === 0 ? (
-                  <tr>
-                    <td colSpan={5}>
-                      <TableEmpty message="No reservations recorded yet" />
-                    </td>
-                  </tr>
-                ) : (
-                  data.recent_bookings.map((b: any) => (
-                    <tr
-                      key={b.id}
-                      onClick={() => router.push(`/ops/bookings/${b.id}`)}
-                      className="cursor-pointer transition-colors hover:bg-card-hover"
-                    >
-                      <td className="px-4 py-3 font-mono text-xs font-bold text-primary">{b.pnr}</td>
-                      <td className="px-4 py-3">
-                        <Badge tone="neutral">{b.channel.toUpperCase()}</Badge>
-                      </td>
-                      <td className="px-4 py-3 text-xs text-muted-fg tabular-nums">{b.origin_service_date}</td>
-                      <td className="px-4 py-3">
-                        <Badge tone={statusToTone(b.status)} dot>
-                          {trStatus(b.status)}
-                        </Badge>
-                      </td>
-                      <td className="px-4 py-3 text-right text-xs font-semibold tabular-nums">
-                        {formatDualMoney(b.total, rate)}
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
+          {(data?.recent_bookings || []).length === 0 ? (
+            <TableEmpty message="No reservations recorded yet" />
+          ) : (
+            <ul className="divide-y divide-border">
+              {(data?.recent_bookings || []).map((b: any) => (
+                <li
+                  key={b.id}
+                  onClick={() => router.push(`/ops/bookings/${b.id}`)}
+                  className="flex cursor-pointer items-center gap-3 px-5 py-3 text-sm transition-colors hover:bg-muted/35"
+                >
+                  <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-accent text-primary">
+                    <Receipt className="h-4 w-4" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-mono text-xs font-bold text-foreground">{b.pnr}</span>
+                    <span className="khmer-safe block text-xs text-muted-fg">
+                      {tr(String(b.channel || "").toUpperCase())} · {b.origin_service_date}
+                    </span>
+                  </span>
+                  <Badge tone={statusToTone(b.status)} dot>
+                    {trStatus(b.status)}
+                  </Badge>
+                  <span className="w-28 text-right font-mono text-xs font-bold text-foreground tabular-nums">
+                    {formatDualMoney(b.total, rate)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
         </Section>
       </div>
     </div>
