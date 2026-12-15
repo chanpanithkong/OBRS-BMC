@@ -213,7 +213,9 @@ async def publish_trip_service(
                 )
             )
         ).scalar_one_or_none()
-        if dist is not None and dist.distance_km <= Decimal("0"):
+        if dist is None:
+            raise unprocessable("MISSING_DISTANCE", "Every consecutive route leg requires a distance (FR-015)")
+        if dist.distance_km <= Decimal("0"):
             raise unprocessable("NONPOSITIVE_DISTANCE", "Route leg distance must be strictly positive")
 
     tcs_by_call = {
@@ -322,21 +324,7 @@ async def select_effective_fare(
         )
     ).scalars().all()
     if not rules:
-        # Fallback to any class on same segment
-        rules = (
-            await db.execute(
-                select(FareRule).where(
-                    FareRule.tenant_id == tenant_id,
-                    FareRule.route_id == route_id,
-                    FareRule.start_call_id == from_call_id,
-                    FareRule.end_call_id == to_call_id,
-                    FareRule.currency == currency,
-                    FareRule.valid_from <= service_date,
-                )
-            )
-        ).scalars().all()
-    if not rules:
-        raise not_found("FARE_NOT_FOUND", "No effective fare rule found for requested segment and date")
+        raise not_found("FARE_NOT_FOUND", f"No {seat_class} fare is published for this segment and date")
 
     # Sort by latest valid_from, then highest priority
     max_date = max(r.valid_from for r in rules)
@@ -349,6 +337,21 @@ async def select_effective_fare(
             "Competing equally specific fare rules share identical priority and effective date (FR-036)",
         )
     return winners[0]
+
+
+def quoted_item_fare(quote: Quote, seat_class: str) -> Decimal:
+    """Net fare one traveler pays for a seat class under this quote, before booking fees and tax."""
+    fb = quote.fare_breakdown or {}
+    by_class = fb.get("net_fare_by_class") or {}
+    if seat_class in by_class:
+        return Decimal(str(by_class[seat_class])).quantize(Decimal("0.01"))
+    fallback = (quote.amount - Decimal(str(fb.get("fees_total", "0")))) / max(int(fb.get("traveler_count", 1)), 1)
+    return Decimal(str(fb.get("net_unit_fare", fallback))).quantize(Decimal("0.01"))
+
+
+def _quoted_seat_classes(quote: Quote, count: int) -> list[str]:
+    fb = quote.fare_breakdown or {}
+    return sorted(fb.get("seat_classes") or [str(fb.get("seat_class") or "STANDARD")] * count)
 
 
 async def create_price_quote(
@@ -364,11 +367,17 @@ async def create_price_quote(
     promo_code: str | None = None,
     traveler_categories: list[str] | None = None,
     now: datetime | None = None,
+    seat_classes: list[str] | None = None,
 ) -> Quote:
     """FR-035..FR-043: Compute itemized quote bound to itinerary, traveler mix, currency, and expiry."""
     eff_now = now or utc_now()
     if traveler_count <= 0 or traveler_count > 50:
         raise unprocessable("INVALID_TRAVELER_COUNT", "Traveler count must be between 1 and 50")
+    # One class per traveler, so a group mixing VIP and standard seats pays each seat's own fare
+    classes = [str(c).strip().upper() for c in (seat_classes or [seat_class] * traveler_count)]
+    if len(classes) != traveler_count:
+        raise unprocessable("SEAT_CLASS_MISMATCH", "seat_classes must name one class per traveler")
+    seat_class = classes[0]
 
     trip = (
         await db.execute(select(Trip).where(Trip.id == trip_id, Trip.tenant_id == tenant_id))
@@ -379,11 +388,16 @@ async def create_price_quote(
     await resolve_call_ordinals(db, trip.route_id, from_call_id, to_call_id)
     op = (await db.execute(select(Operator).where(Operator.id == tenant_id))).scalar_one()
 
-    fare_rule = await select_effective_fare(
-        db, tenant_id, trip.route_id, from_call_id, to_call_id, seat_class, trip.service_date, currency
-    )
-    unit_fare = Decimal(str(fare_rule.fare)).quantize(Decimal("0.01"))
-    gross_fare = (unit_fare * Decimal(traveler_count)).quantize(Decimal("0.01"))
+    class_rules = {
+        c: await select_effective_fare(
+            db, tenant_id, trip.route_id, from_call_id, to_call_id, c, trip.service_date, currency
+        )
+        for c in sorted(set(classes))
+    }
+    fare_rule = class_rules[seat_class]
+    class_fares = {c: Decimal(str(r.fare)).quantize(Decimal("0.01")) for c, r in class_rules.items()}
+    unit_fare = class_fares[seat_class]
+    gross_fare = sum((class_fares[c] for c in classes), Decimal("0.00"))
 
     unit_discount = Decimal("0.00")
     applied_promo: Promotion | None = None
@@ -402,10 +416,12 @@ async def create_price_quote(
             raise conflict("PROMO_EXPIRED", "Promotion has expired")
         if promo.redeemed_count + traveler_count > promo.max_uses:
             raise conflict("PROMO_CEILING_EXCEEDED", "Promotion redemption ceiling reached")
-        unit_discount = min(Decimal(str(promo.discount)).quantize(Decimal("0.01")), unit_fare)
+        unit_discount = Decimal(str(promo.discount)).quantize(Decimal("0.01"))
         applied_promo = promo
 
-    discount_total = (unit_discount * Decimal(traveler_count)).quantize(Decimal("0.01"))
+    net_by_class = {c: max(f - unit_discount, Decimal("0.00")) for c, f in class_fares.items()}
+    unit_discount = min(unit_discount, unit_fare)
+    discount_total = sum((class_fares[c] - net_by_class[c] for c in classes), Decimal("0.00"))
     net_fare = (gross_fare - discount_total).quantize(Decimal("0.01"))
     net_unit_fare = (unit_fare - unit_discount).quantize(Decimal("0.01"))
 
@@ -456,6 +472,9 @@ async def create_price_quote(
         "traveler_count": traveler_count,
         "traveler_categories": cats,
         "seat_class": seat_class,
+        "seat_classes": classes,
+        "fare_by_class": {c: str(f) for c, f in class_fares.items()},
+        "net_fare_by_class": {c: str(f) for c, f in net_by_class.items()},
         "currency": currency,
         "unit_fare": str(unit_fare),
         "unit_discount": str(unit_discount),
@@ -556,12 +575,26 @@ async def acquire_seat_hold(
     # Expand ranges into (seat_id, leg_no) and reject overlapping duplicate selections (FR-048, FR-049)
     expanded_claims: list[tuple[uuid.UUID, int]] = []
     seen_claims: set[tuple[uuid.UUID, int]] = set()
+    chosen_classes: list[str] = []
+
+    # A departed pickup is never sold, whatever the timetable status says (FR-033)
+    boarding = (
+        await db.execute(
+            select(TripCall).where(TripCall.trip_id == trip.id, TripCall.call_id == quote.from_call_id)
+        )
+    ).scalar_one_or_none()
+    departs_at = ensure_utc((boarding.revised_departure or boarding.departure_at) if boarding else trip.scheduled_start)
+    if departs_at and departs_at <= eff_now:
+        raise conflict("TRIP_DEPARTED", "This departure has already left the selected boarding stop")
     parsed_items: list[tuple[uuid.UUID, uuid.UUID, uuid.UUID, str]] = []
 
     for idx, sel in enumerate(selections):
         seat_id = uuid.UUID(str(sel["seat_id"]))
         f_call = uuid.UUID(str(sel.get("from_call_id") or quote.from_call_id))
         t_call = uuid.UUID(str(sel.get("to_call_id") or quote.to_call_id))
+        # The quote priced exactly one segment; a different range would be travel nobody paid for (FR-041)
+        if f_call != quote.from_call_id or t_call != quote.to_call_id:
+            raise conflict("QUOTE_SEGMENT_MISMATCH", "Selected stops differ from the quoted itinerary (FR-041)")
         t_ref = str(sel.get("traveler_ref") or f"T{idx + 1}")
 
         seat = (
@@ -571,6 +604,8 @@ async def acquire_seat_hold(
         ).scalar_one_or_none()
         if not seat:
             raise unprocessable("INVALID_SEAT", f"Seat {seat_id} is not a sellable seat on layout {layout.layout_code}")
+
+        chosen_classes.append(str(seat.seat_class).upper())
 
         _, _, legs = await resolve_call_ordinals(db, trip.route_id, f_call, t_call)
         for ln in legs:
@@ -583,6 +618,12 @@ async def acquire_seat_hold(
             seen_claims.add(pair)
             expanded_claims.append(pair)
         parsed_items.append((seat_id, f_call, t_call, t_ref))
+
+    if sorted(chosen_classes) != _quoted_seat_classes(quote, expected_pax):
+        raise conflict(
+            "QUOTE_CLASS_MISMATCH",
+            "Selected seats are not of the quoted class; request a new price for these seats (FR-035)",
+        )
 
     # Stable lock ordering by (str(seat_id), leg_no) to prevent deadlocks (Section 10.4)
     expanded_claims.sort(key=lambda x: (str(x[0]), x[1]))
@@ -720,6 +761,11 @@ async def release_or_expire_hold(
         return hold
     transition_doc_status(hold, target_status)
     hold.released_at = eff_now
+    unpaid = (
+        await db.execute(select(Booking).where(Booking.hold_id == hold.id, Booking.status == "pending"))
+    ).scalars().all()
+    for bkg in unpaid:
+        transition_doc_status(bkg, "expired")
 
     # FR-051 / AC-051: Strictly match LegInventory.hold_id == hold.id AND state_code == 'held'
     owned_cells = (
@@ -810,6 +856,8 @@ async def issue_ticket_for_item(
         for ot in old_tokens:
             ot.active = False
             ot.valid_until = eff_now
+        # The old revision must leave the one-issued-ticket index before the new one enters it
+        await db.flush()
 
     opaque_cred, token_digest = generate_opaque_ticket_token()
     # Frozen historical snapshot (FR-010, FR-020, FR-055, FR-081, FR-082)
@@ -892,16 +940,33 @@ async def issue_ticket_for_item(
             snapshot=snapshot,
         )
     )
+    # Delivery is queued here and its real outcome is appended when the outbox dispatches it (FR-083)
     db.add(
         DeliveryAttempt(
             tenant_id=tenant_id,
             created_by=actor_ref,
             ticket_id=tkt.id,
             channel="email",
-            outcome="sent",
-            provider_ref=f"msg-{tkt.serial}-r{revision}",
+            outcome="queued",
+            provider_ref=f"ticket-{tkt.serial}-r{revision}",
         )
     )
+    if existing_active or revision > 1:
+        db.add(
+            Message(
+                tenant_id=tenant_id,
+                created_by=actor_ref,
+                booking_id=booking.id,
+                purpose_code="TICKET_REISSUED",
+                channel="email",
+                operation_key=f"ticket_msg:{tkt.id}",
+                delivery_state="queued",
+                body_preview=(
+                    f"Booking {booking.pnr}: ticket {serial} was reissued as revision {revision}. "
+                    f"Seat {seat.seat_label}, departure {dep_local_str}. Earlier revisions are no longer valid."
+                ),
+            )
+        )
     await db.flush()
     return tkt
 
@@ -917,6 +982,7 @@ async def create_pending_booking(
     account_id: uuid.UUID | None = None,
     policy_id: uuid.UUID | None = None,
     now: datetime | None = None,
+    contact_verified_by: set[str] | None = None,
 ) -> Booking:
     """Create pending booking + travelers + contact + per-traveler booking_items from active hold."""
     eff_now = now or utc_now()
@@ -978,7 +1044,12 @@ async def create_pending_booking(
     fb = quote.fare_breakdown or {}
     fee_total = Decimal(str(fb.get("fees_total", "0.00")))
     fee_refundable = bool(fb.get("fee_refundable", False))
-    net_unit_fare = Decimal(str(fb.get("net_unit_fare", (quote.amount - fee_total) / max(len(hold_items), 1))))
+    seat_class_by_id = {
+        s.id: str(s.seat_class).upper()
+        for s in (
+            await db.execute(select(Seat).where(Seat.id.in_([h.seat_id for h in hold_items])))
+        ).scalars().all()
+    }
 
     booking = Booking(
         tenant_id=tenant_id,
@@ -1008,7 +1079,12 @@ async def create_pending_booking(
             contact_value=str(contact_input["contact_value"]).strip(),
             channel=str(contact_input.get("channel") or "email"),
             purpose=str(contact_input.get("purpose") or "service"),
-            verified_at=eff_now if contact_input.get("verified", True) else None,
+            # FR-052: only a contact the caller has proved is verified; a request cannot claim it
+            verified_at=(
+                eff_now
+                if str(contact_input["contact_value"]).strip().lower() in (contact_verified_by or set())
+                else None
+            ),
         )
         db.add(ct)
         await db.flush()
@@ -1035,7 +1111,7 @@ async def create_pending_booking(
                 seat_id=h_item.seat_id,
                 from_call_id=h_item.from_call_id,
                 to_call_id=h_item.to_call_id,
-                fare=net_unit_fare,
+                fare=quoted_item_fare(quote, seat_class_by_id[h_item.seat_id]),
                 trip_id=trip.id,
                 policy_id=policy_id,
                 item_state="active",
@@ -1058,6 +1134,71 @@ async def create_pending_booking(
     return booking
 
 
+async def _route_to_reconciliation(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    actor_ref: str,
+    settlement: Settlement,
+    reason_code: str,
+    now: datetime,
+) -> ReconciliationCase:
+    """FR-073, FR-075: keep captured money that bought no travel as an unapplied receipt with an open case."""
+    rc = ReconciliationCase(
+        tenant_id=tenant_id,
+        created_by=actor_ref,
+        doc_number=await next_document_number(db, tenant_id, "REC", now.year),
+        status="open",
+        settlement_id=settlement.id,
+        reason_code=reason_code,
+    )
+    db.add(rc)
+    await post_balanced_journal(
+        db,
+        tenant_id,
+        actor_ref,
+        event_ref=f"late_capture:{settlement.id}",
+        currency=settlement.currency,
+        lines=[
+            ("100", settlement.amount, Decimal("0.0000"), f"Cash or PSP clearing ({reason_code})"),
+            ("240", Decimal("0.0000"), settlement.amount, "Unapplied receipts liability"),
+        ],
+        settlement_id=settlement.id,
+    )
+    await db.flush()
+    return rc
+
+
+async def settle_exchange_difference(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    actor_ref: str,
+    exchange_id: uuid.UUID,
+    settlement: Settlement,
+    now: datetime,
+) -> ReconciliationCase | None:
+    """FR-091: attach a captured fare difference to its exchange, or route it for refund if the exchange has ended."""
+    ex = (await db.execute(select(Exchange).where(Exchange.id == exchange_id).with_for_update())).scalar_one()
+    hold = (await db.execute(select(Hold).where(Hold.id == ex.new_hold_id))).scalar_one()
+    live = hold.status == "active" and (ensure_utc(hold.expires_at) or now) > now
+    if ex.status not in ("proposed", "secured") or ex.settlement_id or not live:
+        return await _route_to_reconciliation(db, tenant_id, actor_ref, settlement, "LATE_CAPTURE", now)
+    ex.settlement_id = settlement.id
+    ex.row_version += 1
+    await post_balanced_journal(
+        db,
+        tenant_id,
+        actor_ref,
+        event_ref=f"settlement:{settlement.id}",
+        currency=settlement.currency,
+        lines=[
+            ("100", settlement.amount, Decimal("0.0000"), f"Fare difference {ex.doc_number}"),
+            ("230", Decimal("0.0000"), settlement.amount, f"Passenger advances {ex.doc_number}"),
+        ],
+        settlement_id=settlement.id,
+    )
+    return None
+
+
 async def finalize_booking_confirmation(
     db: AsyncSession,
     tenant_id: uuid.UUID,
@@ -1070,17 +1211,11 @@ async def finalize_booking_confirmation(
     """Section 10.4, FR-061, FR-073, WF-01 & WF-04: Confirm valid hold or quarantine late capture."""
     eff_now = now or utc_now()
     if booking.status == "confirmed":
-        items = (
-            await db.execute(select(BookingItem).where(BookingItem.booking_id == booking.id))
-        ).scalars().all()
-        tkts = []
-        for it in items:
-            t = (
-                await db.execute(select(Ticket).where(Ticket.item_id == it.id, Ticket.status == "issued"))
-            ).scalar_one_or_none()
-            if t:
-                tkts.append(t)
-        return booking, tkts, None
+        # A second capture for travel that is already paid: keep the money visible, issue nothing more (FR-075)
+        case = await _route_to_reconciliation(
+            db, tenant_id, actor_ref, settlement, "DUPLICATE_CAPTURE", eff_now
+        )
+        return booking, [], case
 
     hold = (
         await db.execute(select(Hold).where(Hold.id == booking.hold_id).with_for_update())
@@ -1108,51 +1243,39 @@ async def finalize_booking_confirmation(
         _, _, legs = await resolve_call_ordinals(db, trip.route_id, hi.from_call_id, hi.to_call_id)
         expected_leg_count += len(legs)
 
-    if hold_expired or len(owned_cells) != expected_leg_count or trip.sales_paused:
-        # WF-04 / FR-073 / AC-073: Record captured funds, open reconciliation case, issue ZERO tickets!
-        if hold.status == "active":
-            await release_or_expire_hold(db, tenant_id, "system:late_capture", hold, "expired", eff_now)
-        if booking.status == "pending":
-            transition_doc_status(booking, "expired")
-        rec_doc = await next_document_number(db, tenant_id, "REC", eff_now.year)
-        rc = ReconciliationCase(
-            tenant_id=tenant_id,
-            created_by=actor_ref,
-            doc_number=rec_doc,
-            status="open",
-            settlement_id=settlement.id,
-            reason_code="LATE_CAPTURE" if not trip.sales_paused else "SWAP_FROZEN_CAPTURE",
-        )
-        db.add(rc)
-        await post_balanced_journal(
-            db,
-            tenant_id,
-            actor_ref,
-            event_ref=f"late_capture:{settlement.id}",
-            currency=settlement.currency,
-            lines=[
-                ("100", settlement.amount, Decimal("0.0000"), "Cash or PSP clearing (late capture)"),
-                ("240", Decimal("0.0000"), settlement.amount, "Unapplied receipts liability"),
-            ],
-            settlement_id=settlement.id,
-        )
-        await db.flush()
-        return booking, [], rc
-
-    # FR-038 / AC-038: Enforce promotion redemption ceiling under row lock at commit
     promo_id_str = (quote.fare_breakdown or {}).get("promo_id")
     pax_count = int((quote.fare_breakdown or {}).get("traveler_count", len(hold_items)))
+    promo: Promotion | None = None
     if promo_id_str:
+        # FR-038 / AC-038: Enforce promotion redemption ceiling under row lock at commit
         promo = (
             await db.execute(
                 select(Promotion).where(Promotion.id == uuid.UUID(promo_id_str)).with_for_update()
             )
         ).scalar_one_or_none()
-        if promo:
-            if promo.redeemed_count + pax_count > promo.max_uses:
-                raise conflict("PROMO_CEILING_EXCEEDED", "Promotion redemption ceiling reached at commit")
-            promo.redeemed_count += pax_count
-            promo.row_version += 1
+
+    blocked_reason: str | None = None
+    if trip.sales_paused:
+        blocked_reason = "SWAP_FROZEN_CAPTURE"
+    elif hold_expired or len(owned_cells) != expected_leg_count:
+        blocked_reason = "LATE_CAPTURE"
+    elif settlement.currency != booking.currency or settlement.amount < booking.total:
+        blocked_reason = "AMOUNT_OR_CURRENCY_MISMATCH"  # FR-061: confirm only against the full price
+    elif promo and promo.redeemed_count + pax_count > promo.max_uses:
+        blocked_reason = "PROMO_CEILING_EXCEEDED"
+
+    if blocked_reason:
+        # WF-04 / FR-073 / AC-073: Record captured funds, open reconciliation case, issue ZERO tickets!
+        if hold.status == "active":
+            await release_or_expire_hold(db, tenant_id, "system:late_capture", hold, "expired", eff_now)
+        if booking.status == "pending":
+            transition_doc_status(booking, "expired")
+        rc = await _route_to_reconciliation(db, tenant_id, actor_ref, settlement, blocked_reason, eff_now)
+        return booking, [], rc
+
+    if promo:
+        promo.redeemed_count += pax_count
+        promo.row_version += 1
 
     # Convert hold -> consumed, booking -> confirmed, leg_inventory -> sold
     transition_doc_status(hold, "consumed")

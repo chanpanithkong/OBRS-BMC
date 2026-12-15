@@ -11,8 +11,8 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import PrincipalContext
-from app.core.exceptions import not_found
+from app.core.deps import PrincipalContext, has_flag, verify_station_scope
+from app.core.exceptions import forbidden, not_found
 from app.core.security import ensure_utc, utc_now
 from app.models import (
     AuditEvent,
@@ -68,7 +68,7 @@ REPORT_CATALOG: list[dict[str, Any]] = [
         "code": "RPT-02",
         "title": "Sold versus blocked capacity",
         "domain": "Availability and seat holds",
-        "permission": "flt.restrictions:V",
+        "permission": "inv.restrictions:V",
         "columns": ["trip_code", "leg_no", "free", "held", "sold", "blocked", "physical_capacity"],
         "currency_treatment": "Operational counts",
     },
@@ -181,6 +181,20 @@ REPORT_CATALOG: list[dict[str, Any]] = [
 REPORT_BY_CODE = {r["code"]: r for r in REPORT_CATALOG}
 
 
+def can_run_report(ctx: PrincipalContext, meta: dict[str, Any]) -> bool:
+    """SRS Section 20 names the permission each report needs; every one is a module view right."""
+    module = str(meta["permission"]).split(".", 1)[0].upper()
+    return ctx.principal_type == "staff" and has_flag(ctx, module, "view")
+
+
+def assert_report_access(ctx: PrincipalContext, report_code: str) -> None:
+    meta = REPORT_BY_CODE.get(report_code)
+    if not meta:
+        raise not_found("UNKNOWN_REPORT", f"Unknown report code: {report_code}")
+    if not can_run_report(ctx, meta):
+        raise forbidden("PERMISSION_DENIED", f"{report_code} requires permission {meta['permission']}")
+
+
 async def execute_report(
     db: AsyncSession,
     ctx: PrincipalContext,
@@ -189,9 +203,8 @@ async def execute_report(
     cutoff_at: datetime | None = None,
 ) -> dict[str, Any]:
     """FR-122, FR-123, FR-128: Execute report at recorded cutoff applying operator & station scope."""
-    meta = REPORT_BY_CODE.get(report_code)
-    if not meta:
-        raise not_found("UNKNOWN_REPORT", f"Unknown report code: {report_code}")
+    assert_report_access(ctx, report_code)
+    meta = REPORT_BY_CODE[report_code]
 
     flt = filters or {}
     cutoff = ensure_utc(cutoff_at) or utc_now()
@@ -201,6 +214,9 @@ async def execute_report(
     station_filter_id: uuid.UUID | None = None
     if flt.get("station_id"):
         station_filter_id = uuid.UUID(str(flt["station_id"]))
+        # BR-AUD-02: a station-scoped requester cannot ask for another station's figures
+        if ctx.role_code in ("AGENT", "SUP"):
+            verify_station_scope(ctx, station_filter_id)
     elif ctx.principal_type == "staff" and ctx.role_code in ("AGENT", "SUP") and ctx.assigned_station_ids:
         station_filter_id = ctx.active_station_id or ctx.assigned_station_ids[0]
 

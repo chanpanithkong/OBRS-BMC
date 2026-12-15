@@ -151,6 +151,5 @@ def verify_webhook_signature(raw_body: bytes, provided_signature: str | None) ->
         raw_body,
         hashlib.sha256,
     ).hexdigest()
-    return hmac.compare_digest(expected, provided_signature.strip()) or hmac.compare_digest(
-        settings.WEBHOOK_KEY, provided_signature.strip()
-    )
+    # SEC-12: only an HMAC of this exact body is accepted; presenting the shared key itself is not a signature.
+    return hmac.compare_digest(expected.encode("ascii"), provided_signature.strip().encode("utf-8"))

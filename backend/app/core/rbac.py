@@ -71,6 +71,55 @@ SRS_SECTION_16_2_LETTERS: dict[str, dict[str, str]] = {
 }
 
 
+# Section 16.1 scopes PAX to "Own reservations only". The role matrix grants PAX whole modules, so this
+# ceiling lists the resource permissions a passenger or guest may use at all; every one of them is also
+# filtered to records the caller owns (app/core/ownership.py). Nothing here can be widened by the RBAC UI.
+PASSENGER_SELF_SERVICE: frozenset[str] = frozenset(
+    {
+        "sch.trips:V",
+        "sch.trip_calls:V",
+        "far.quotes:V",
+        "far.quotes:M",
+        "inv.holds:V",
+        "inv.holds:M",
+        "inv.hold_items:V",
+        "cus.accounts:V",
+        "cus.accounts:U",
+        "cus.travelers:V",
+        "cus.travelers:U",
+        "cus.contacts:V",
+        "cus.contacts:C",
+        "cus.contacts:U",
+        "cus.preferences:V",
+        "cus.preferences:C",
+        "cus.preferences:U",
+        "bkg.bookings:V",
+        "bkg.bookings:C",
+        "bkg.bookings:M",
+        "bkg.booking_items:V",
+        "bkg.booking_events:V",
+        "pay.payment_intents:V",
+        "pay.payment_intents:M",
+        "pay.settlements:V",
+        "tkt.tickets:V",
+        "tkt.tickets:M",
+        "tkt.ticket_tokens:M",
+        "tkt.artifacts:V",
+        "tkt.delivery_attempts:V",
+        "tkt.delivery_attempts:M",
+        "chg.policies:V",
+        "chg.cancellations:V",
+        "chg.cancellations:C",
+        "chg.cancellations:M",
+        "chg.exchanges:V",
+        "chg.exchanges:C",
+        "chg.exchanges:M",
+        "chg.refunds:V",
+        "chg.refunds:M",
+    }
+)
+
+
 def letters_to_flags(letters: str) -> dict[str, bool]:
     flags = {f: False for f in ACTION_FLAGS}
     for ch in letters:

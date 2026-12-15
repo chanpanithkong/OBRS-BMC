@@ -241,7 +241,9 @@ async def auth_login(
 
 @router.get("/auth/demo-totp")
 async def get_demo_totp_hint() -> dict[str, str]:
-    """Convenience helper for local UAT evaluation of MFA-enabled demo staff roles."""
+    """Convenience helper for local UAT evaluation of MFA-enabled demo staff roles; absent in production."""
+    if settings.ENVIRONMENT == "production":
+        raise not_found("NOT_FOUND", "Not found")
     from app.services.seed import DEMO_TOTP_SECRET
     return {"current_code": compute_totp_code(DEMO_TOTP_SECRET)}
 
@@ -546,7 +548,11 @@ async def auth_2fa_setup(
 ) -> dict[str, Any]:
     if not ctx.staff:
         raise forbidden("STAFF_ONLY", "TOTP 2FA setup applies to staff accounts")
-    secret = ctx.staff.totp_secret or generate_totp_secret()
+    # AC-004: never hand an enrolled secret to a password-only session; it would let the password alone
+    # satisfy the second factor. Re-enrolment requires disabling 2FA with a current code first.
+    if ctx.staff.totp_enabled:
+        raise conflict("MFA_ALREADY_ENABLED", "Disable two-factor authentication before enrolling a new device")
+    secret = generate_totp_secret()
     ctx.staff.totp_secret = secret
     await db.commit()
     return {
@@ -564,6 +570,8 @@ async def auth_2fa_enable(
 ) -> dict[str, Any]:
     if not ctx.staff or not ctx.staff.totp_secret:
         raise bad_request("TOTP_NOT_INITIALIZED", "Run 2FA setup first")
+    if ctx.staff.totp_enabled:
+        raise conflict("MFA_ALREADY_ENABLED", "Two-factor authentication is already enabled")
     code = str(payload.get("code") or "")
     if not verify_totp_code(ctx.staff.totp_secret, code):
         raise unauthorized("INVALID_TOTP", "Invalid 6-digit authenticator code")
@@ -584,7 +592,7 @@ async def auth_2fa_stepup(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Step-up MFA verification on an active staff session (FR-004, SEC-07)."""
-    if not ctx.staff or not ctx.staff.totp_secret:
+    if not ctx.staff or not ctx.staff.totp_secret or not ctx.staff.totp_enabled:
         raise bad_request("TOTP_NOT_CONFIGURED", "Staff TOTP secret is not configured")
     if not verify_totp_code(ctx.staff.totp_secret, str(payload.get("code") or "")):
         raise unauthorized("INVALID_TOTP", "Invalid 6-digit TOTP code")
@@ -602,7 +610,13 @@ async def auth_2fa_disable(
 ) -> dict[str, Any]:
     if not ctx.staff:
         raise forbidden("STAFF_ONLY", "Staff account required")
+    if ctx.staff.totp_enabled and not verify_totp_code(ctx.staff.totp_secret, str(payload.get("code") or "")):
+        raise unauthorized("INVALID_TOTP", "Enter the current 6-digit authenticator code to disable 2FA")
     ctx.staff.totp_enabled = False
+    ctx.staff.totp_secret = None
+    sess = (await db.execute(select(Session).where(Session.id == ctx.session_id))).scalar_one_or_none()
+    if sess:
+        sess.mfa_verified = False
     await record_audit_event(db, ctx.tenant_id, ctx.actor_ref, "MFA_DISABLED", f"staff:{ctx.staff.id}")
     await db.commit()
     return {"totp_enabled": False}

@@ -3,7 +3,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 import uuid
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, Numeric, Text, UniqueConstraint
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Index, Integer, Numeric, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base, GUID, JSONType
@@ -78,6 +78,10 @@ class PaymentIntent(DocMixin, Base):
     provider_ref: Mapped[str] = mapped_column(Text, index=True, nullable=False)
     operation_key: Mapped[str] = mapped_column(Text, nullable=False)
     tender_code: Mapped[str] = mapped_column(Text, index=True, default="HOSTED_CARD", nullable=False)
+    # Set when this attempt pays an exchange fare difference instead of the booking total (FR-091)
+    exchange_id: Mapped[uuid.UUID | None] = mapped_column(
+        GUID(), ForeignKey("exchanges.id", use_alter=True, name="fk_payment_intents_exchange"), index=True, nullable=True
+    )
 
 
 class ProviderEvent(LedgerMixin, Base):
@@ -123,7 +127,17 @@ class ReconciliationCase(DocMixin, Base):
 # --- M10: Ticket issue and verification ---
 class Ticket(DocMixin, Base):
     __tablename__ = "tickets"
-    __table_args__ = (UniqueConstraint("tenant_id", "serial", "revision", name="uq_tickets_serial_rev"),)
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "serial", "revision", name="uq_tickets_serial_rev"),
+        # FR-077: one usable ticket per entitlement
+        Index(
+            "uq_tickets_issued_per_item",
+            "item_id",
+            unique=True,
+            postgresql_where=text("status = 'issued'"),
+            sqlite_where=text("status = 'issued'"),
+        ),
+    )
 
     item_id: Mapped[uuid.UUID] = mapped_column(GUID(), ForeignKey("booking_items.id"), index=True, nullable=False)
     serial: Mapped[str] = mapped_column(Text, index=True, nullable=False)
@@ -157,7 +171,7 @@ class DeliveryAttempt(LedgerMixin, Base):
 
     ticket_id: Mapped[uuid.UUID] = mapped_column(GUID(), ForeignKey("tickets.id"), index=True, nullable=False)
     channel: Mapped[str] = mapped_column(Text, default="email", nullable=False)
-    outcome: Mapped[str] = mapped_column(Text, nullable=False)  # sent | failed | queued
+    outcome: Mapped[str] = mapped_column(Text, nullable=False)  # queued | sent | simulated | failed
     provider_ref: Mapped[str | None] = mapped_column(Text, index=True, nullable=True)
 
 

@@ -24,6 +24,7 @@ function ChangeTripContent() {
   const [targetSeats, setTargetSeats] = useState<any[]>([]);
   const [targetSeatId, setTargetSeatId] = useState("");
   const [processing, setProcessing] = useState(false);
+  const [pendingExchange, setPendingExchange] = useState<{ id: string; delta: string; currency: string } | null>(null);
   const [outcomeMsg, setOutcomeMsg] = useState<{ tone: "success" | "danger"; text: string } | null>(null);
 
   useEffect(() => {
@@ -61,6 +62,11 @@ function ChangeTripContent() {
       .then((res) => setPreview(res))
       .catch(() => setPreview(null));
   }, [selectedItemId, mode]);
+
+  // A prepared exchange belongs to one traveler, departure and seat; any new choice starts over
+  useEffect(() => {
+    setPendingExchange(null);
+  }, [selectedItemId, targetTripId, targetSeatId, mode]);
 
   useEffect(() => {
     if (!targetTripId || mode !== "exchange") return;
@@ -117,6 +123,7 @@ function ChangeTripContent() {
           from_call_id: av.from_call_id,
           to_call_id: av.to_call_id,
           traveler_count: 1,
+          seat_class: targetSeats.find((s) => s.seat_id === targetSeatId)?.seat_class || "STANDARD",
           currency: booking?.currency || "USD",
         }),
       });
@@ -134,19 +141,63 @@ function ChangeTripContent() {
         body: JSON.stringify({
           old_item_id: selectedItemId,
           new_hold_id: newHold.id,
-          fare_delta: "0.00",
           operation_key: `exch-${Date.now()}`,
         }),
       });
-      const committed = await apiFetch(`/exchanges/${exDoc.id}/exchange`, {
+      const terms = await apiFetch(`/exchanges/${exDoc.id}/preview`);
+      if (terms.additional_payment_required) {
+        // FR-091: show the fare difference and let the passenger agree before anything is charged
+        setPendingExchange({ id: exDoc.id, delta: terms.fare_delta, currency: booking?.currency || "USD" });
+        return;
+      }
+      await commitExchange(exDoc.id);
+    } catch (err: any) {
+      setOutcomeMsg({ tone: "danger", text: err?.message || "Exchange failed; original ticket preserved" });
+    } finally {
+      setProcessing(false);
+    }
+  };
+
+  const commitExchange = async (exchangeId: string) => {
+    const committed = await apiFetch(`/exchanges/${exchangeId}/exchange`, {
+      method: "POST",
+      idempotencyKey: `exch-commit-${exchangeId}`,
+      body: JSON.stringify({}),
+    });
+    setPendingExchange(null);
+    setOutcomeMsg({
+      tone: "success",
+      text: `${tr("Ticket exchanged to new seat! New Revision")}: Rev ${committed.new_ticket?.revision || 2}`,
+    });
+  };
+
+  const handlePayDifference = async () => {
+    if (!pendingExchange) return;
+    setProcessing(true);
+    setOutcomeMsg(null);
+    try {
+      const pi = await apiFetch("/payment-intents/initiate", {
         method: "POST",
-        idempotencyKey: `exch-commit-${exDoc.id}`,
+        idempotencyKey: `pi-exch-${pendingExchange.id}`,
+        body: JSON.stringify({ exchange_id: pendingExchange.id, operation_key: `pi-exch-${pendingExchange.id}` }),
+      });
+      if (pi.psp_mode !== "hosted_sandbox" && pi.hosted_checkout_url) {
+        window.location.assign(pi.hosted_checkout_url);
+        return;
+      }
+      const payment = await apiFetch(`/payment-intents/${pi.id}/sandbox-pay`, {
+        method: "POST",
         body: JSON.stringify({}),
       });
-      setOutcomeMsg({
-        tone: "success",
-        text: `${tr("Ticket exchanged to new seat! New Revision")}: Rev ${committed.new_ticket?.revision || 2}`,
-      });
+      if (payment.outcome === "late_capture_reconciliation") {
+        setPendingExchange(null);
+        setOutcomeMsg({
+          tone: "danger",
+          text: tr("Seat hold expired before payment completed. Your payment has been queued for priority refund or rebooking."),
+        });
+        return;
+      }
+      await commitExchange(pendingExchange.id);
     } catch (err: any) {
       setOutcomeMsg({ tone: "danger", text: err?.message || "Exchange failed; original ticket preserved" });
     } finally {
@@ -313,15 +364,25 @@ function ChangeTripContent() {
                 <Badge tone="info">
                   Your original ticket stays active until the replacement seat is confirmed
                 </Badge>
+                {pendingExchange && (
+                  <div className="flex justify-between rounded-xl border border-warning/30 bg-warning-soft p-4 text-sm font-bold text-warning">
+                    <span className="khmer-safe">{tr("Fare Difference to Pay")}</span>
+                    <span className="tabular-nums">{formatMoney(pendingExchange.delta, pendingExchange.currency)}</span>
+                  </div>
+                )}
                 <Button
                   variant="primary"
                   size="lg"
                   disabled={processing || !targetSeatId}
-                  onClick={handleConfirmExchange}
+                  onClick={pendingExchange ? handlePayDifference : handleConfirmExchange}
                   className="w-full"
                 >
                   <Repeat className="h-4 w-4" />
-                  {processing ? tr("Securing Replacement...") : tr("Secure Replacement & Reissue Ticket")}
+                  {processing
+                    ? tr("Securing Replacement...")
+                    : pendingExchange
+                      ? tr("Pay Difference & Reissue Ticket")
+                      : tr("Secure Replacement & Reissue Ticket")}
                 </Button>
               </div>
             )}

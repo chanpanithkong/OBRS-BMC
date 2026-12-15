@@ -1348,5 +1348,7 @@
   "passenger@pp01.obrs.kh": "passenger@pp01.obrs.kh",
   "view": "មើល",
   "សុខ ដារ៉ា / Sok Dara": "សុខ ដារ៉ា / Sok Dara",
-  "សុខ តារា / Sok Dara": "សុខ តារា / Sok Dara"
+  "សុខ តារា / Sok Dara": "សុខ តារា / Sok Dara",
+  "Fare Difference to Pay": "ភាពខុសគ្នានៃថ្លៃសំបុត្រដែលត្រូវបង់",
+  "Pay Difference & Reissue Ticket": "បង់ប្រាក់បន្ថែម និងចេញសំបុត្រថ្មី"
 }

@@ -3,72 +3,13 @@
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
-import os
 from pathlib import Path
-import tempfile
-
-# Use isolated async SQLite DB for fast self-contained acceptance verification
-_TMP_DB = Path(tempfile.gettempdir()) / f"obrs_test_{os.getpid()}.sqlite3"
-_TMP_STORAGE = Path(tempfile.gettempdir()) / f"obrs_storage_{os.getpid()}"
-os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{_TMP_DB.as_posix()}"
-os.environ["LOCAL_STORAGE_DIR"] = _TMP_STORAGE.as_posix()
-os.environ["ENVIRONMENT"] = "test"
 
 import httpx
 import pytest
-import pytest_asyncio
 
-from app.core.config import settings
-from app.core.database import AsyncSessionLocal, Base, engine
-from app.core.security import compute_totp_code
 from app.main import app
-from app.services.seed import DEMO_TOTP_SECRET, seed_database
-
-
-@pytest_asyncio.fixture(scope="module")
-async def client():
-    if _TMP_DB.exists():
-        try:
-            _TMP_DB.unlink()
-        except OSError:
-            pass
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    async with AsyncSessionLocal() as db:
-        await seed_database(db)
-
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as ac:
-        yield ac
-
-    await engine.dispose()
-    if _TMP_DB.exists():
-        try:
-            _TMP_DB.unlink()
-        except OSError:
-            pass
-
-
-async def _login(
-    client: httpx.AsyncClient,
-    email: str,
-    password: str = "Obrs@2026!",
-    operator_code: str = "PP01",
-    with_mfa: bool = False,
-) -> dict:
-    body = {"email": email, "password": password, "operator_code": operator_code}
-    if with_mfa:
-        body["totp_code"] = compute_totp_code(DEMO_TOTP_SECRET)
-    resp = await client.post("/api/v1/auth/login", json=body)
-    assert resp.status_code == 200, resp.text
-    return resp.json()
-
-
-def _hdr(auth: dict, extra: dict | None = None) -> dict[str, str]:
-    h = {"Authorization": f"Bearer {auth['access_token']}"}
-    if extra:
-        h.update(extra)
-    return h
+from conftest import hdr as _hdr, login as _login, psp_callback
 
 
 @pytest.mark.asyncio
@@ -378,24 +319,12 @@ async def test_m05_m06_m08_m09_m10_full_purchase_adjacent_reuse_and_late_capture
     provider_ref = pi1.json()["provider_ref"]
 
     # USD 23 callback cannot settle USD 24 reservation (AC-069)
-    wrong_amt = await client.post(
-        "/api/v1/provider-events/ingest",
-        json={"provider_event_ref": "evt-wrong-23", "provider_ref": provider_ref, "amount": "23.00", "currency": "USD"},
-        headers={"X-Webhook-Signature": settings.WEBHOOK_KEY},
-    )
+    wrong_amt = await psp_callback(client, {"provider_event_ref": "evt-wrong-23", "provider_ref": provider_ref, "amount": "23.00", "currency": "USD"})
     assert wrong_amt.status_code == 200 and wrong_amt.json()["outcome"] == "quarantined_mismatch"
 
     # Matching USD 24 callback confirms PNR & issues 2 tickets; duplicate callback deduplicates cleanly (AC-071)
-    ok_cb1 = await client.post(
-        "/api/v1/provider-events/ingest",
-        json={"provider_event_ref": "evt-ok-24", "provider_ref": provider_ref, "amount": "24.00", "currency": "USD"},
-        headers={"X-Webhook-Signature": settings.WEBHOOK_KEY},
-    )
-    ok_cb2 = await client.post(
-        "/api/v1/provider-events/ingest",
-        json={"provider_event_ref": "evt-ok-24", "provider_ref": provider_ref, "amount": "24.00", "currency": "USD"},
-        headers={"X-Webhook-Signature": settings.WEBHOOK_KEY},
-    )
+    ok_cb1 = await psp_callback(client, {"provider_event_ref": "evt-ok-24", "provider_ref": provider_ref, "amount": "24.00", "currency": "USD"})
+    ok_cb2 = await psp_callback(client, {"provider_event_ref": "evt-ok-24", "provider_ref": provider_ref, "amount": "24.00", "currency": "USD"})
     assert ok_cb1.status_code == 200 and ok_cb1.json()["outcome"] == "confirmed" and ok_cb1.json()["tickets_issued"] == 2
     assert ok_cb2.status_code == 200 and ok_cb2.json()["deduplicated"] is True
 
@@ -437,11 +366,7 @@ async def test_m05_m06_m08_m09_m10_full_purchase_adjacent_reuse_and_late_capture
 
     # Expire the hold before webhook arrives
     await client.post(f"/api/v1/holds/{h_late['id']}/expire", json={}, headers=_hdr(dir_pp))
-    late_cb = await client.post(
-        "/api/v1/provider-events/ingest",
-        json={"provider_event_ref": "evt-late-capture-1", "provider_ref": pi_late["provider_ref"], "amount": b_late["total"], "currency": "USD"},
-        headers={"X-Webhook-Signature": settings.WEBHOOK_KEY},
-    )
+    late_cb = await psp_callback(client, {"provider_event_ref": "evt-late-capture-1", "provider_ref": pi_late["provider_ref"], "amount": b_late["total"], "currency": "USD"})
     assert late_cb.status_code == 200
     assert late_cb.json()["outcome"] == "late_capture_reconciliation"
     assert late_cb.json()["tickets_issued"] == 0

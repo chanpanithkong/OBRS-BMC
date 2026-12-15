@@ -664,9 +664,9 @@ async def generate_one_year_data(db: AsyncSession) -> dict[str, int]:
                     if will_refund:
                         tkt_status = "void"
                     elif is_past:
-                        tkt_status = rng.choices(["boarded", "active"], weights=[92, 8])[0]
+                        tkt_status = rng.choices(["boarded", "issued"], weights=[92, 8])[0]
                     else:
-                        tkt_status = "active"
+                        tkt_status = "issued"
 
                     serial_no = f"TKT-{svc_date.year}-{seq_tkt:06d}"
                     tkt = Ticket(
@@ -695,7 +695,7 @@ async def generate_one_year_data(db: AsyncSession) -> dict[str, int]:
                     stats["tickets"] += 1
 
                     # Ticket token for upcoming/recent tickets
-                    if populate_leg_inv and tkt_status == "active":
+                    if populate_leg_inv and tkt_status == "issued":
                         tok_raw, tok_digest = generate_opaque_ticket_token()
                         buf["ticket_tokens"].append(
                             TicketToken(
@@ -790,7 +790,7 @@ async def generate_one_year_data(db: AsyncSession) -> dict[str, int]:
                             created_at=rfd_ts,
                             updated_at=rfd_ts,
                             doc_number=f"RFD-{svc_date.year}-{seq_rfd:06d}",
-                            status="settled",
+                            status="paid",
                             idempotency_digest=sha256_hex(f"yr-rfd-{seq_rfd}"),
                             cancel_id=can.id,
                             settlement_id=stl.id,

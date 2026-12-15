@@ -1370,5 +1370,11 @@
   "passenger@pp01.obrs.kh": "passenger@pp01.obrs.kh",
   "view": "仅查看",
   "សុខ ដារ៉ា / Sok Dara": "Sok Dara（陈达拉）",
-  "សុខ តារា / Sok Dara": "Sok Dara（陈达拉）"
+  "សុខ តារា / Sok Dara": "Sok Dara（陈达拉）",
+  "Enter your current authenticator code to turn off 2FA. To use a new device, turn it off and set it up again.": "输入当前验证器代码以关闭双重验证。如需更换设备，请先关闭再重新设置。",
+  "Confirm Provider Paid": "确认支付商已退款",
+  "Provider Refund Reference": "支付商退款参考号",
+  "Import Type": "导入类型",
+  "Fleet": "车队",
+  "Timetable": "时刻表"
 }

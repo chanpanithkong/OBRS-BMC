@@ -10,7 +10,7 @@ Enterprise multi-operator intercity bus reservation platform physically separate
 | --- | --- | --- | --- | --- |
 | **Passenger Web App** | `frontend-web/` | `:3000` | `http://localhost:8080` (`obrs.example.kh`) | Public travelers & registered passengers (`/`, `/search`, `/seats`, `/checkout/*`, `/ticket`, `/my-trips/*`, `/account`, `/login`). Powered live by Admin-linked `/api/v1/public/storefront` (Flash Deals, Trending Places, Route Directories & support contacts), `PassengerShell`, 5-step booking funnel bar, 6-digit Email/SMS OTP verification, SVG country flag dropdown (`en` / `km` / `zh`), page-refresh shimmer skeletons, `17.5px` base typography, and **zero** staff/admin bundles. |
 | **Operator Admin Console** | `frontend-admin/` | `:3001` | `http://localhost:8081` (`ops.obrs.example.kh`) | Authorized operator staff across 11 staff roles (`/login` with TOTP 2FA, GMS-style `/dashboard` with `TODAY \| 7D \| MTD \| YTD` Recharts Trend/Donut charts, all 60 `/ops/[resource]` workspaces, `/reports` + Double-Entry Journal, `/settings` + 3-View RBAC Matrix, `/account`). Enforces strict staff-only auth guard, `PanelLeft` collapsible sticky `100vh` sidebar with bottom User Identity/Role card, SVG country flag dropdown (`en` / `km` / `zh`), shimmer skeletons, and `17.5px` base typography. |
-| **Unified Backend & Worker** | `backend/` | `:8000` | `/api/v1/*`, `/health/*` | FastAPI modular monolith (326 OpenAPI operations across 249 paths, 173 RBAC permissions, 66 PostgreSQL RLS tables, `app.worker` hold-expiry & outbox sweeper, trilingual `EN`/`KM`/`ZH` Unicode PDF/QR/Excel generators). |
+| **Unified Backend & Worker** | `backend/` | `:8000` | `/api/v1/*`, `/health/*` | FastAPI modular monolith (327 OpenAPI operations across 250 paths, 173 RBAC permissions, 66 PostgreSQL RLS tables, `app.worker` hold-expiry & outbox sweeper, trilingual `EN`/`KM`/`ZH` Unicode PDF/QR/Excel generators). |
 
 ---
 
@@ -96,7 +96,14 @@ python -m alembic history
 python -m pytest -v
 ```
 
-### Frontend Type Checks & Trilingual Locale Audits (`EN` / `KM` 1,350 Keys / `ZH` 1,372 Keys — `0` Missing)
+What has been checked against the SRS, and what is still open, is listed in `docs/srs_traceability_checklist.md`.
+
+### Payments and Messages Without a Provider
+With `PSP_GATEWAY_URL` empty, checkout completes through a sandbox endpoint (`POST /api/v1/payment-intents/{id}/sandbox-pay`)
+and messages are recorded as `simulated`. With `ENVIRONMENT=production` the sandbox endpoint is off, a missing message
+gateway is recorded as `failed`, and the backend refuses to start with the default secrets.
+
+### Frontend Type Checks & Trilingual Locale Audits (`EN` / `KM` / `ZH`)
 ```powershell
 pnpm --dir frontend-web exec tsc --noEmit
 pnpm --dir frontend-admin exec tsc --noEmit

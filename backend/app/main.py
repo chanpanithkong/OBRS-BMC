@@ -1,6 +1,7 @@
 """FastAPI Application Entrypoint, Lifespan Seeder & Background Expiry Sweeper for ICT BMC OBRS v1.0."""
 
 import asyncio
+import logging
 from collections import deque
 from contextlib import asynccontextmanager
 import time
@@ -9,7 +10,7 @@ import uuid
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy import select, text
+from sqlalchemy import text
 
 from app.api.v1 import (
     auth_iam,
@@ -22,15 +23,15 @@ from app.api.v1 import (
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal, Base, engine
 from app.core.exceptions import ApiException
-from app.core.security import utc_now
-from app.models import Hold, Session
-from app.services.domain_service import release_or_expire_hold
 from app.services.seed import seed_database
 from app.worker import run_sweep_iteration
+
+logger = logging.getLogger("obrs.api")
 
 _RATE_BUCKETS: dict[str, deque[float]] = {}
 _RATE_LIMITED_PREFIXES = (
     "/api/v1/auth/login",
+    "/api/v1/auth/challenge",
     "/api/v1/bookings/retrieve",
     "/api/v1/trips/search",
     "/api/v1/scans",
@@ -46,6 +47,7 @@ async def _background_expiry_loop() -> None:
         except asyncio.CancelledError:
             break
         except Exception:
+            logger.exception("Background sweep failed")
             await asyncio.sleep(5)
 
 

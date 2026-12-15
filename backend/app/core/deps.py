@@ -5,9 +5,10 @@ from fastapi import Depends, Header, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.exceptions import forbidden, unauthorized, unprocessable
-from app.core.rbac import DEFAULT_RBAC_MATRIX, parse_permission_code
+from app.core.rbac import DEFAULT_RBAC_MATRIX, PASSENGER_SELF_SERVICE, parse_permission_code
 from app.core.security import decode_token, ensure_utc, sha256_hex, utc_now
 from app.models import Account, Assignment, Operator, RolePermission, Session, Staff
 
@@ -82,7 +83,9 @@ async def get_optional_principal(
         raise unauthorized("PRINCIPAL_CONFLICT", "Session must bind exactly one principal")
 
     now = utc_now()
-    if x_now_override:
+    # The clock override exists for automated tests only; anywhere else it would let a caller revive
+    # expired holds, sessions and station assignments.
+    if x_now_override and settings.ENVIRONMENT == "test":
         try:
             now = ensure_utc(datetime.fromisoformat(x_now_override.replace("Z", "+00:00"))) or now
         except ValueError:
@@ -210,7 +213,10 @@ async def get_current_principal(
 
 
 def require_permission(perm_or_module: str, action: str | None = None, require_mfa: bool = False):
-    """Enforce SRS Section 16 RBAC permission ceiling + optional MFA check (FR-004, SEC-07)."""
+    """Enforce SRS Section 16 RBAC permission ceiling + optional MFA check (FR-004, SEC-07).
+
+    Passengers and guests are limited to PASSENGER_SELF_SERVICE and can never use an MFA-gated operation.
+    """
     if ":" in perm_or_module:
         mod_code, _res, flag = parse_permission_code(perm_or_module)
     else:
@@ -218,6 +224,8 @@ def require_permission(perm_or_module: str, action: str | None = None, require_m
         flag = action or "view"
 
     async def _dep(ctx: PrincipalContext = Depends(get_current_principal)) -> PrincipalContext:
+        if ctx.principal_type != "staff" and (require_mfa or perm_or_module not in PASSENGER_SELF_SERVICE):
+            raise forbidden("PERMISSION_DENIED", "This operation is restricted to operator staff")
         if ctx.role_code != "SYS":
             mod_flags = ctx.permissions.get(mod_code, {})
             allowed = bool(mod_flags.get(flag)) or (
@@ -228,15 +236,32 @@ def require_permission(perm_or_module: str, action: str | None = None, require_m
                     "PERMISSION_DENIED",
                     f"Role {ctx.role_code} lacks {mod_code}:{flag} permission",
                 )
-        if require_mfa and ctx.principal_type == "staff" and ctx.role_code != "SYS":
-            if not ctx.mfa_verified:
-                raise forbidden(
-                    "MFA_REQUIRED",
-                    "Second-factor authentication (TOTP 2FA) is required for this privileged operation",
-                )
+        if require_mfa:
+            assert_mfa(ctx)
         return ctx
 
     return _dep
+
+
+def assert_mfa(ctx: PrincipalContext) -> None:
+    """BR-IAM-02 / AC-004: a password-only session cannot perform privileged work, whatever its role."""
+    if ctx.principal_type != "staff" or not ctx.mfa_verified:
+        raise forbidden(
+            "MFA_REQUIRED",
+            "Second-factor authentication (TOTP 2FA) is required for this privileged operation",
+        )
+
+
+def has_flag(ctx: PrincipalContext, module_code: str, flag: str) -> bool:
+    """True only when the role holds this exact flag (no manage -> approve widening)."""
+    return ctx.role_code == "SYS" or bool(ctx.permissions.get(module_code, {}).get(flag))
+
+
+async def require_staff(ctx: PrincipalContext = Depends(get_current_principal)) -> PrincipalContext:
+    """Operator-console endpoints that every staff role may use but passengers and guests may not."""
+    if ctx.principal_type != "staff":
+        raise forbidden("PERMISSION_DENIED", "This operation is restricted to operator staff")
+    return ctx
 
 
 def verify_station_scope(ctx: PrincipalContext, station_id: uuid.UUID) -> None:

@@ -3,7 +3,7 @@
 from datetime import datetime
 from decimal import Decimal
 import uuid
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, Numeric, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base, GUID, JSONType
@@ -102,6 +102,19 @@ class Notice(MasterMixin, Base):
 # --- M14: Cash shifts and accounting export ---
 class Shift(DocMixin, Base):
     __tablename__ = "shifts"
+    # FR-112: one open drawer per till and currency
+    __table_args__ = (
+        Index(
+            "uq_shifts_open_per_till",
+            "tenant_id",
+            "station_id",
+            "till_code",
+            "currency",
+            unique=True,
+            postgresql_where=text("status = 'open'"),
+            sqlite_where=text("status = 'open'"),
+        ),
+    )
 
     station_id: Mapped[uuid.UUID] = mapped_column(GUID(), ForeignKey("stations.id"), index=True, nullable=False)
     cashier_id: Mapped[uuid.UUID] = mapped_column(GUID(), ForeignKey("staff.id"), index=True, nullable=False)
@@ -181,7 +194,7 @@ class Message(MasterMixin, Base):
     purpose_code: Mapped[str] = mapped_column(Text, index=True, nullable=False)  # BOOKING_CONFIRMATION | DISRUPTION_NOTICE | PROMOTIONAL
     channel: Mapped[str] = mapped_column(Text, default="email", nullable=False)
     operation_key: Mapped[str] = mapped_column(Text, nullable=False)
-    delivery_state: Mapped[str] = mapped_column(Text, default="queued", nullable=False)  # queued | sent | suppressed | failed
+    delivery_state: Mapped[str] = mapped_column(Text, default="queued", nullable=False)  # queued | sent | simulated | suppressed | failed
     recipient: Mapped[str | None] = mapped_column(Text, nullable=True)
     locale: Mapped[str] = mapped_column(Text, default="en", nullable=False)
     body_preview: Mapped[str | None] = mapped_column(Text, nullable=True)

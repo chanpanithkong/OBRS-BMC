@@ -12,7 +12,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import GUID, get_db
 from app.core.deps import PrincipalContext, require_permission, verify_station_scope
-from app.core.exceptions import conflict, forbidden, not_found, unprocessable
+from app.core.exceptions import conflict, not_found, unprocessable
+from app.core.ownership import assert_hold_access, is_staff, owner_clause
 from app.core.security import ensure_utc, hash_password, sha256_hex, utc_now
 from app.models import (
     Account,
@@ -82,7 +83,19 @@ from app.services.common import (
     record_audit_event,
     serialize_model,
 )
-from app.services.domain_service import create_pending_booking, resolve_call_ordinals
+from app.api.v1.changes_boarding_ops import generate_stop_manifest
+from app.api.v1.finance_audit_system import close_cash_shift, open_cash_shift
+from app.services.change_service import exchange_terms
+from app.services.domain_service import create_pending_booking, issue_ticket_for_item, resolve_call_ordinals
+from app.services.report_service import assert_report_access
+from app.services.write_guard import (
+    COMPUTED,
+    assert_definition_unlocked,
+    assert_passenger_write,
+    assert_tenant_references,
+    assert_writable,
+    changed_columns,
+)
 
 # Exact 60 SRS resource specs: (url_slug, perm_resource, Model, actions_str, doc_prefix_or_none, default_status_or_none)
 SRS_RESOURCE_SPECS: list[tuple[str, str, Any, str, str | None, str | None]] = [
@@ -150,6 +163,13 @@ SRS_RESOURCE_SPECS: list[tuple[str, str, Any, str, str | None, str | None]] = [
 
 
 def _coerce_column_value(col, val: Any) -> Any:
+    try:
+        return _convert_column_value(col, val)
+    except (ValueError, TypeError, ArithmeticError):
+        raise unprocessable("INVALID_VALUE", f"'{col.name}' has an invalid value")
+
+
+def _convert_column_value(col, val: Any) -> Any:
     if val is None:
         return None
     col_type = col.type
@@ -294,6 +314,83 @@ async def _validate_domain_rules_on_write(
             raise conflict("SHIFT_ALREADY_OPEN", "Overlapping open till shift in same currency is prohibited")
 
 
+async def _validate_write(
+    db: AsyncSession, ctx: PrincipalContext, slug: str, payload: dict[str, Any], existing: Any | None = None
+) -> None:
+    try:
+        await _validate_domain_rules_on_write(db, ctx, slug, payload, existing)
+    except KeyError as exc:
+        raise unprocessable("FIELD_REQUIRED", f"{exc.args[0]} is required")
+    except (ValueError, TypeError, ArithmeticError):
+        raise unprocessable("INVALID_VALUE", f"One or more {slug} values are invalid")
+
+
+async def _computed_create_values(
+    db: AsyncSession, ctx: PrincipalContext, slug: str, values: dict[str, Any]
+) -> dict[str, Any]:
+    """Values the server decides on create, whatever the form sent."""
+    if slug == "routes":
+        return {"active": False}
+    if slug == "boarding-events" and ctx.staff:
+        return {"actor_id": ctx.staff.id}
+    if slug == "cancellations" and values.get("item_id"):
+        item = (await db.execute(select(BookingItem).where(BookingItem.id == values["item_id"]))).scalar_one()
+        pol = (await db.execute(select(Policy).where(Policy.id == item.policy_id))).scalar_one()
+        return {"policy_id": pol.id, "penalty": min(pol.penalty, item.fare)}
+    if slug == "exchanges" and values.get("old_item_id") and values.get("new_hold_id"):
+        item = (await db.execute(select(BookingItem).where(BookingItem.id == values["old_item_id"]))).scalar_one()
+        hold = (await db.execute(select(Hold).where(Hold.id == values["new_hold_id"]))).scalar_one()
+        return {"fare_delta": (await exchange_terms(db, item, hold)).delta}
+    return {}
+
+
+async def _verified_contact_values(db: AsyncSession, ctx: PrincipalContext) -> set[str]:
+    """Contacts this caller has proved they control: their verified account or their guest OTP session."""
+    proved: set[str] = set()
+    if ctx.passenger and ctx.passenger.verified_at:
+        proved |= {v.strip().lower() for v in (ctx.passenger.email, ctx.passenger.phone) if v}
+    if ctx.principal_type == "guest" and ctx.session_id:
+        # /auth/challenge records the contact that answered the one-time code in the session scope
+        scope = (
+            await db.execute(select(Session.scope_code).where(Session.id == ctx.session_id))
+        ).scalar_one_or_none() or ""
+        if scope.startswith("guest:checkout:"):
+            proved.add(scope.removeprefix("guest:checkout:").strip().lower())
+    return proved
+
+
+async def _issue_ticket_for_request(db: AsyncSession, ctx: PrincipalContext, payload: dict[str, Any]) -> Ticket:
+    """POST /tickets issues through the same single-entitlement path as every other ticket (FR-077)."""
+    item = (
+        await db.execute(
+            select(BookingItem)
+            .where(BookingItem.id == _as_uuid(payload, "item_id"), BookingItem.tenant_id == ctx.tenant_id)
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if not item:
+        raise not_found("BOOKING_ITEM_NOT_FOUND", "Booking item not found")
+    bkg = (await db.execute(select(Booking).where(Booking.id == item.booking_id))).scalar_one()
+    if bkg.status != "confirmed" or item.item_state != "active":
+        raise conflict("INVALID_STATE", "Tickets are issued only for active items on a confirmed booking")
+    tickets = (await db.execute(select(Ticket).where(Ticket.item_id == item.id))).scalars().all()
+    live = next((t for t in tickets if t.status in ("issued", "boarded")), None)
+    if live:
+        return live
+    return await issue_ticket_for_item(
+        db, ctx.tenant_id, ctx.actor_ref, bkg, item, revision=max((t.revision for t in tickets), default=0) + 1
+    )
+
+
+def _as_uuid(payload: dict[str, Any], name: str) -> uuid.UUID:
+    try:
+        return uuid.UUID(str(payload[name]))
+    except KeyError:
+        raise unprocessable("FIELD_REQUIRED", f"{name} is required")
+    except ValueError:
+        raise unprocessable("INVALID_VALUE", f"'{name}' is not a valid identifier")
+
+
 async def _apply_post_create_effects(
     db: AsyncSession, ctx: PrincipalContext, slug: str, obj: Any
 ) -> dict[str, Any] | None:
@@ -373,6 +470,17 @@ def _register_single_resource(
     has_u = "U" in actions
     has_h = "H" in actions
 
+    async def _find(db: AsyncSession, ctx: PrincipalContext, id: uuid.UUID, lock: bool = False) -> Any:
+        """Load one record of the caller's operator, limited to their own for passengers and guests."""
+        stmt = select(model_cls).where(model_cls.id == id, model_cls.tenant_id == ctx.tenant_id)
+        own = owner_clause(ctx, slug, model_cls)
+        if own is not None:
+            stmt = stmt.where(own)
+        obj = (await db.execute(stmt.with_for_update() if lock else stmt)).scalar_one_or_none()
+        if not obj:
+            raise not_found("NOT_FOUND", f"{slug} record not found")
+        return obj
+
     # 1. LIST: GET /<slug>
     @router.get(f"/{slug}", name=f"list_{slug.replace('-', '_')}")
     async def _list_items(
@@ -386,18 +494,10 @@ def _register_single_resource(
     ) -> dict[str, Any]:
         stmt = select(model_cls).where(model_cls.tenant_id == ctx.tenant_id)
 
-        # Ownership & privacy filters
-        if slug == "bookings" and ctx.principal_type == "passenger":
-            # FR-052 / AC-052: Unverified passenger account cannot list bookings by matching email alone
-            if not ctx.passenger or not ctx.passenger.verified_at:
-                return {"items": [], "total": 0, "page": page, "page_size": page_size}
-            stmt = stmt.where(model_cls.account_id == ctx.passenger.id)
-        elif slug == "bookings" and ctx.principal_type == "guest":
-            if not ctx.guest_booking_id:
-                return {"items": [], "total": 0, "page": page, "page_size": page_size}
-            stmt = stmt.where(model_cls.id == ctx.guest_booking_id)
-        elif slug == "preferences" and ctx.principal_type == "passenger" and ctx.passenger:
-            stmt = stmt.where(model_cls.account_id == ctx.passenger.id)
+        # SRS 16.1 / SEC-04: passengers and guests see only their own records
+        own = owner_clause(ctx, slug, model_cls)
+        if own is not None:
+            stmt = stmt.where(own)
 
         if status and hasattr(model_cls, "status"):
             stmt = stmt.where(model_cls.status == status)
@@ -418,7 +518,8 @@ def _register_single_resource(
         if sort:
             desc_dir = sort.startswith("-")
             col_name = sort.lstrip("-+")
-            col_attr = getattr(model_cls, col_name, None)
+            sortable = col_name in model_cls.__table__.columns and col_name not in ("password_hash", "totp_secret")
+            col_attr = getattr(model_cls, col_name, None) if sortable else None
             if col_attr is not None:
                 stmt = stmt.order_by(desc(col_attr) if desc_dir else asc(col_attr))
             else:
@@ -430,7 +531,7 @@ def _register_single_resource(
         rows = (await db.execute(stmt)).scalars().all()
 
         # FR-057 / SEC-16: Mask contact details on shared counter list views
-        mask = slug == "contacts" and ctx.role_code not in ("SYS",)
+        mask = slug == "contacts" and is_staff(ctx) and ctx.role_code != "SYS"
         return {
             "items": [serialize_model(r, mask_contacts=mask) for r in rows],
             "total": total,
@@ -447,23 +548,37 @@ def _register_single_resource(
             ctx: PrincipalContext = Depends(require_permission(f"{perm_res}:C")),
             db: AsyncSession = Depends(get_db),
         ) -> dict[str, Any]:
-            # Special rich workflow for POST /bookings when hold_id + travelers are supplied
-            if slug == "bookings" and payload.get("hold_id") and (
-                "travelers" in payload or ctx.principal_type in ("passenger", "guest")
-            ):
+            # Records with their own business workflow are created by it, not by a bare insert
+            if slug == "manifests":
+                return await generate_stop_manifest(request, payload, ctx, db)
+            if slug == "shifts":
+                return await open_cash_shift(payload, ctx, db)
+            if slug == "closings":
+                return (await close_cash_shift(_as_uuid(payload, "shift_id"), payload, ctx, db))["closing"]
+            if slug == "tickets":
+                tkt = await _issue_ticket_for_request(db, ctx, payload)
+                await record_audit_event(db, ctx.tenant_id, ctx.actor_ref, "TICKET_ISSUED", f"ticket:{tkt.id}")
+                await db.commit()
+                return serialize_model(tkt)
+
+            if slug == "bookings":
+                hold_id = _as_uuid(payload, "hold_id")
+                assert_hold_access(
+                    ctx, (await db.execute(select(Hold).where(Hold.id == hold_id))).scalar_one_or_none()
+                )
                 eff_now = getattr(request.state, "effective_now", None) or utc_now()
                 bkg = await create_pending_booking(
                     db,
                     ctx.tenant_id,
                     ctx.actor_ref,
-                    hold_id=uuid.UUID(str(payload["hold_id"])),
+                    hold_id=hold_id,
                     travelers_input=list(payload.get("travelers") or []),
                     contact_input=payload.get("contact"),
-                    channel=str(payload.get("channel") or "web"),
+                    channel=str(payload.get("channel") or "web") if is_staff(ctx) else "web",
                     account_id=ctx.passenger.id if ctx.passenger else (
-                        uuid.UUID(str(payload["account_id"])) if payload.get("account_id") else None
+                        _as_uuid(payload, "account_id") if is_staff(ctx) and payload.get("account_id") else None
                     ),
-                    policy_id=uuid.UUID(str(payload["policy_id"])) if payload.get("policy_id") else None,
+                    contact_verified_by=await _verified_contact_values(db, ctx),
                     now=eff_now,
                 )
                 # Section 15.1.1: Bind guest checkout context to this single PNR and replace checkout scope
@@ -476,17 +591,29 @@ def _register_single_resource(
                 await db.commit()
                 return serialize_model(bkg)
 
-            await _validate_domain_rules_on_write(db, ctx, slug, payload, existing=None)
+            computed = COMPUTED.get(slug, set())
+            values = {
+                col.name: _coerce_column_value(col, payload[col.name])
+                for col in model_cls.__table__.columns
+                if payload.get(col.name) not in (None, "") and col.name not in computed
+            }
+            if values.get("status") == default_status:
+                values.pop("status", None)
+            assert_writable(slug, set(values), updating=False)
+            await assert_tenant_references(db, ctx, model_cls, values)
+            await assert_passenger_write(db, ctx, slug, values, updating=False)
+            await assert_definition_unlocked(db, ctx, slug, values, None)
+            if slug == "report-runs":
+                assert_report_access(ctx, str(values.get("report_code") or ""))
+            await _validate_write(db, ctx, slug, payload)
 
             kwargs: dict[str, Any] = {
                 "tenant_id": ctx.tenant_id,
                 "created_by": ctx.actor_ref,
             }
             if doc_prefix:
-                kwargs["doc_number"] = payload.get("doc_number") or await next_document_number(
-                    db, ctx.tenant_id, doc_prefix
-                )
-                kwargs["status"] = payload.get("status") or default_status or "draft"
+                kwargs["doc_number"] = await next_document_number(db, ctx.tenant_id, doc_prefix)
+                kwargs["status"] = default_status or "draft"
 
             # Auto-fill operator_id if model has it
             if hasattr(model_cls, "operator_id") and "operator_id" not in payload:
@@ -510,11 +637,10 @@ def _register_single_resource(
             if slug in ("staff", "accounts") and payload.get("password"):
                 kwargs["password_hash"] = hash_password(str(payload["password"]))
 
-            for col in model_cls.__table__.columns:
-                if col.name in ("id", "tenant_id", "created_at", "updated_at", "created_by", "row_version"):
-                    continue
-                if col.name in payload and payload[col.name] is not None:
-                    kwargs[col.name] = _coerce_column_value(col, payload[col.name])
+            if slug == "preferences" and ctx.passenger:
+                kwargs["account_id"] = ctx.passenger.id
+            kwargs.update(values)
+            kwargs.update(await _computed_create_values(db, ctx, slug, values))
 
             if slug == "operators" and not payload.get("isolated_in_current_tenant", False):
                 new_op_id = uuid.uuid4()
@@ -525,6 +651,10 @@ def _register_single_resource(
             db.add(obj)
             try:
                 await db.flush()
+                await record_audit_event(
+                    db, ctx.tenant_id, ctx.actor_ref, f"{slug.upper().replace('-', '_')}_CREATED", f"{slug}:{obj.id}",
+                    metadata={"fields": sorted(values)},
+                )
                 custom_resp = await _apply_post_create_effects(db, ctx, slug, obj)
                 await db.commit()
             except IntegrityError as exc:
@@ -542,20 +672,7 @@ def _register_single_resource(
         ctx: PrincipalContext = Depends(require_permission(f"{perm_res}:V")),
         db: AsyncSession = Depends(get_db),
     ) -> dict[str, Any]:
-        obj = (
-            await db.execute(
-                select(model_cls).where(model_cls.id == id, model_cls.tenant_id == ctx.tenant_id)
-            )
-        ).scalar_one_or_none()
-        if not obj:
-            raise not_found("NOT_FOUND", f"{slug} record not found")
-
-        if slug == "bookings":
-            if ctx.principal_type == "passenger" and (not ctx.passenger or obj.account_id != ctx.passenger.id):
-                raise not_found("NOT_FOUND", "Booking not found")
-            if ctx.principal_type == "guest" and ctx.guest_booking_id != obj.id:
-                raise not_found("NOT_FOUND", "Booking not found")
-
+        obj = await _find(db, ctx, id)
         mask = slug == "contacts" and ctx.role_code == "AGENT"
         return serialize_model(obj, mask_contacts=mask)
 
@@ -568,27 +685,32 @@ def _register_single_resource(
             ctx: PrincipalContext = Depends(require_permission(f"{perm_res}:U")),
             db: AsyncSession = Depends(get_db),
         ) -> dict[str, Any]:
-            obj = (
-                await db.execute(
-                    select(model_cls)
-                    .where(model_cls.id == id, model_cls.tenant_id == ctx.tenant_id)
-                    .with_for_update()
-                )
-            ).scalar_one_or_none()
-            if not obj:
-                raise not_found("NOT_FOUND", f"{slug} record not found")
-
+            obj = await _find(db, ctx, id, lock=True)
             assert_row_version(obj, payload.get("row_version"))
-            await _validate_domain_rules_on_write(db, ctx, slug, payload, existing=obj)
 
-            for col in model_cls.__table__.columns:
-                if col.name in ("id", "tenant_id", "created_at", "created_by", "row_version", "doc_number"):
-                    continue
-                if col.name in payload:
-                    setattr(obj, col.name, _coerce_column_value(col, payload[col.name]))
+            # row_version is the concurrency check above; everything else is compared with the stored record
+            changes = changed_columns(
+                model_cls, {k: v for k, v in payload.items() if k != "row_version"}, obj, _coerce_column_value
+            )
+            new_password = slug in ("staff", "accounts") and payload.get("password")
+            assert_writable(slug, set(changes), updating=True)
+            await assert_tenant_references(db, ctx, model_cls, changes)
+            await assert_passenger_write(
+                db, ctx, slug, {**changes, **({"password": True} if new_password else {})}, updating=True
+            )
+            await assert_definition_unlocked(db, ctx, slug, changes, obj)
+            await _validate_write(db, ctx, slug, {k: payload[k] for k in changes}, existing=obj)
 
-            if slug in ("staff", "accounts") and payload.get("password"):
+            for name, value in changes.items():
+                setattr(obj, name, value)
+            if slug == "contacts" and {"contact_value", "channel"} & set(changes):
+                obj.verified_at = None
+            if new_password:
                 obj.password_hash = hash_password(str(payload["password"]))
+            await record_audit_event(
+                db, ctx.tenant_id, ctx.actor_ref, f"{slug.upper().replace('-', '_')}_UPDATED", f"{slug}:{obj.id}",
+                metadata={"fields": sorted(changes) + (["password"] if new_password else [])},
+            )
             if slug == "preferences":
                 obj.changed_at = utc_now()
 
@@ -612,13 +734,7 @@ def _register_single_resource(
             ctx: PrincipalContext = Depends(require_permission(f"{perm_res}:V")),
             db: AsyncSession = Depends(get_db),
         ) -> dict[str, Any]:
-            obj = (
-                await db.execute(
-                    select(model_cls).where(model_cls.id == id, model_cls.tenant_id == ctx.tenant_id)
-                )
-            ).scalar_one_or_none()
-            if not obj:
-                raise not_found("NOT_FOUND", f"{slug} record not found")
+            obj = await _find(db, ctx, id)
 
             events = (
                 await db.execute(

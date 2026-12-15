@@ -51,6 +51,8 @@ from app.services.common import (
     serialize_model,
     transition_doc_status,
 )
+from app.core.ownership import assert_hold_access
+from app.services.change_service import cancel_departure
 from app.services.domain_service import (
     acquire_seat_hold,
     create_price_quote,
@@ -216,7 +218,9 @@ async def get_public_storefront(
             route_bookings[r_id] = route_bookings.get(r_id, 0) + 1
 
     # Helper: best fare & seats available for a trip/segment
-    def _segment_fares(route_id: uuid.UUID, from_call_id: uuid.UUID, to_call_id: uuid.UUID) -> tuple[Decimal, Decimal | None]:
+    def _segment_fares(
+        route_id: uuid.UUID, from_call_id: uuid.UUID, to_call_id: uuid.UUID
+    ) -> tuple[Decimal | None, Decimal | None]:
         seg = [
             f
             for f in all_fares
@@ -225,7 +229,7 @@ async def get_public_storefront(
         std = [Decimal(str(f.fare)) for f in seg if str(f.seat_class).upper() == "STANDARD"]
         vip = [Decimal(str(f.fare)) for f in seg if str(f.seat_class).upper() == "VIP"]
         all_vals = [Decimal(str(f.fare)) for f in seg]
-        min_std = min(std) if std else (min(all_vals) if all_vals else Decimal("12.00"))
+        min_std = min(std) if std else (min(all_vals) if all_vals else None)
         min_vip = min(vip) if vip else None
         return min_std, min_vip
 
@@ -270,6 +274,8 @@ async def get_public_storefront(
                     continue
 
                 min_fare, vip_fare = _segment_fares(rt.id, oc.id, dc.id)
+                if min_fare is None:
+                    continue  # no published fare means the segment cannot be sold, so it is not advertised
                 # Compute duration from next upcoming trip if available, else estimate from leg distance
                 duration_mins = 0
                 next_pickup = None
@@ -705,10 +711,16 @@ async def search_published_trips(
                 Trip.tenant_id == tid,
                 Trip.status == "published",
                 Trip.vehicle_id.is_not(None),
+                Trip.id.in_(
+                    select(TripCall.trip_id).where(
+                        TripCall.tenant_id == tid, TripCall.pickup_local_date == service_date
+                    )
+                ),
             )
         )
     ).scalars().all()
 
+    search_now = utc_now()
     results: list[dict[str, Any]] = []
     for tr in trips:
         calls = await get_ordered_route_calls(db, tr.route_id)
@@ -733,6 +745,9 @@ async def search_published_trips(
         for oc in orig_candidates:
             tc_o = tcs.get(oc.id)
             if not tc_o or tc_o.pickup_local_date != service_date:
+                continue
+            leaves_at = ensure_utc(tc_o.revised_departure or tc_o.departure_at)
+            if leaves_at and leaves_at <= search_now:
                 continue
             for dc in dest_candidates:
                 if oc.ordinal < dc.ordinal and dc.id in tcs:
@@ -797,8 +812,10 @@ async def search_published_trips(
                 )
             )
         ).scalars().all()
-        min_fare = min((f.fare for f in fares), default=Decimal("12.00"))
-        fare_curr = fares[0].currency if fares else op.base_currency
+        if not fares:
+            continue  # FR-035: without an effective fare this segment cannot be quoted or sold
+        fare_curr = op.base_currency if any(f.currency == op.base_currency for f in fares) else fares[0].currency
+        min_fare = min(f.fare for f in fares if f.currency == fare_curr)
 
         st_orig = st_by_id[oc.station_id]
         st_dest = st_by_id[dc.station_id]
@@ -900,6 +917,21 @@ async def get_trip_availability(
                 st_code = "free"
         by_seat.setdefault(c.seat_id, []).append(st_code)
 
+    # A class without a published fare for this segment cannot be sold, so its seats are not selectable
+    priced_classes = {
+        str(c).upper()
+        for c in (
+            await db.execute(
+                select(FareRule.seat_class).where(
+                    FareRule.tenant_id == tid,
+                    FareRule.route_id == tr.route_id,
+                    FareRule.start_call_id == f_id,
+                    FareRule.end_call_id == t_id,
+                    FareRule.valid_from <= tr.service_date,
+                )
+            )
+        ).scalars().all()
+    }
     seat_list: list[dict[str, Any]] = []
     seat_by_pos: dict[tuple[int, int, int], dict[str, Any]] = {}
     summary = {"free": 0, "held": 0, "sold": 0, "blocked": 0}
@@ -924,7 +956,8 @@ async def get_trip_availability(
             "seat_class": s.seat_class,
             "accessibility_features": s.accessibility_features,
             "state": agg_state,
-            "selectable": agg_state == "free",
+            "priced": str(s.seat_class).upper() in priced_classes,
+            "selectable": agg_state == "free" and str(s.seat_class).upper() in priced_classes,
         }
         seat_list.append(item)
         seat_by_pos[(s.deck, s.row_no, s.col_no)] = item
@@ -1005,12 +1038,17 @@ async def cancel_trip_endpoint(
     if not tr:
         raise not_found("TRIP_NOT_FOUND", "Trip not found")
     assert_row_version(tr, payload.get("row_version"))
-    transition_doc_status(tr, "cancelled")
-    tr.sales_paused = True
+    incident, cases = await cancel_departure(
+        db, ctx.tenant_id, ctx.actor_ref, tr, utc_now(), str(payload.get("reason") or "Departure cancelled")
+    )
     await record_audit_event(
         db, ctx.tenant_id, ctx.actor_ref, "TRIP_CANCELLED", f"trip:{tr.id}", str(payload.get("reason") or "Cancelled")
     )
-    res = serialize_model(tr)
+    res = {
+        **serialize_model(tr),
+        "incident_id": str(incident.id) if incident else None,
+        "reaccommodation_count": len(cases),
+    }
     await save_idempotency(db, ctx.tenant_id, ctx.actor_ref, f"trip_cancel:{id}", op_key, payload, 200, res)
     await db.commit()
     return res
@@ -1036,6 +1074,7 @@ async def price_quote_endpoint(
         to_call_id=uuid.UUID(str(payload["to_call_id"])),
         traveler_count=int(payload.get("traveler_count", 1)),
         seat_class=str(payload.get("seat_class") or "STANDARD"),
+        seat_classes=payload.get("seat_classes") or None,
         currency=str(payload.get("currency") or "USD"),
         promo_code=payload.get("promo_code"),
         traveler_categories=payload.get("traveler_categories"),
@@ -1055,7 +1094,7 @@ async def acquire_hold_endpoint(
 ) -> dict[str, Any]:
     """API-INV-007 (FR-044..FR-051): Atomically claim all requested seat-legs until authoritative server expiry."""
     op_key = idempotency_key or payload.get("operation_key")
-    cached = await check_idempotency(db, ctx.tenant_id, "holds_acquire", op_key, payload)
+    cached = await check_idempotency(db, ctx.tenant_id, f"holds_acquire:{ctx.actor_ref}", op_key, payload)
     if cached:
         return cached
 
@@ -1065,7 +1104,8 @@ async def acquire_hold_endpoint(
         if ctx.principal_type == "staff"
         else ("guest" if ctx.principal_type == "guest" else "passenger")
     )
-    owner_ref = str(ctx.checkout_ref or ctx.actor_ref)
+    # The session reference survives the moment a guest's checkout scope is replaced by their booking
+    owner_ref = ctx.actor_ref
     hold = await acquire_seat_hold(
         db,
         ctx.tenant_id,
@@ -1087,7 +1127,7 @@ async def acquire_hold_endpoint(
         "currency": quote.currency,
         "items": [serialize_model(i) for i in items],
     }
-    await save_idempotency(db, ctx.tenant_id, ctx.actor_ref, "holds_acquire", op_key, payload, 201, res)
+    await save_idempotency(db, ctx.tenant_id, ctx.actor_ref, f"holds_acquire:{ctx.actor_ref}", op_key, payload, 201, res)
     await db.commit()
     return res
 
@@ -1102,19 +1142,18 @@ async def release_hold_endpoint(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """API-INV-005 (FR-050, FR-051): Release active hold and append release events."""
+    hold = (
+        await db.execute(select(Hold).where(Hold.id == id, Hold.tenant_id == ctx.tenant_id).with_for_update())
+    ).scalar_one_or_none()
+    assert_hold_access(ctx, hold)
     op_key = idempotency_key or payload.get("operation_key")
     cached = await check_idempotency(db, ctx.tenant_id, f"hold_release:{id}", op_key, payload)
     if cached:
         return cached
-
-    hold = (
-        await db.execute(select(Hold).where(Hold.id == id, Hold.tenant_id == ctx.tenant_id).with_for_update())
-    ).scalar_one_or_none()
-    if not hold:
-        raise not_found("HOLD_NOT_FOUND", "Hold not found")
     assert_row_version(hold, payload.get("row_version"))
     eff_now = getattr(request.state, "effective_now", None) or utc_now()
     await release_or_expire_hold(db, ctx.tenant_id, ctx.actor_ref, hold, "released", eff_now)
+    await record_audit_event(db, ctx.tenant_id, ctx.actor_ref, "HOLD_RELEASED", f"hold:{hold.id}")
     res = serialize_model(hold)
     await save_idempotency(db, ctx.tenant_id, ctx.actor_ref, f"hold_release:{id}", op_key, payload, 200, res)
     await db.commit()
@@ -1133,10 +1172,12 @@ async def expire_hold_endpoint(
     hold = (
         await db.execute(select(Hold).where(Hold.id == id, Hold.tenant_id == ctx.tenant_id).with_for_update())
     ).scalar_one_or_none()
-    if not hold:
-        raise not_found("HOLD_NOT_FOUND", "Hold not found")
+    assert_hold_access(ctx, hold)
     assert_row_version(hold, payload.get("row_version"))
     eff_now = getattr(request.state, "effective_now", None) or utc_now()
+    if ctx.role_code != "SYS" and (ensure_utc(hold.expires_at) or eff_now) > eff_now:
+        raise conflict("HOLD_NOT_EXPIRED", "This hold is still valid; release it instead")
     await release_or_expire_hold(db, ctx.tenant_id, ctx.actor_ref, hold, "expired", eff_now)
+    await record_audit_event(db, ctx.tenant_id, ctx.actor_ref, "HOLD_EXPIRED", f"hold:{hold.id}")
     await db.commit()
     return serialize_model(hold)

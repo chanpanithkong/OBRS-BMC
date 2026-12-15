@@ -20,6 +20,7 @@ from app.core.deps import (
     verify_station_scope,
 )
 from app.core.exceptions import conflict, forbidden, not_found, unauthorized, unprocessable
+from app.core.ownership import assert_booking_access, assert_hold_access, assert_item_access
 from app.core.security import ensure_utc, sha256_hex, utc_now, verify_webhook_signature
 from app.services.gateway_service import initiate_hosted_psp_session
 from app.models import (
@@ -30,12 +31,14 @@ from app.models import (
     Contact,
     CounterSale,
     DeliveryAttempt,
+    Exchange,
     Hold,
+    JournalExport,
     Operator,
     PaymentIntent,
     ProviderEvent,
-    Quote,
     ReconciliationCase,
+    Seat,
     Settlement,
     Shift,
     Ticket,
@@ -58,14 +61,20 @@ from app.services.domain_service import (
     create_price_quote,
     finalize_booking_confirmation,
     issue_ticket_for_item,
+    settle_exchange_difference,
 )
+from app.services.change_service import exchange_terms
+from app.services.messaging_service import booking_contact, delivery_outcome
+from app.services.gateway_service import deliver_outbound_message
 from app.services.pdf_service import render_ticket_pdf
 from app.services.storage_service import generate_presigned_s3_url, get_private_object, put_private_object
 
 router = APIRouter()
 
 
-async def _enrich_booking_detail(db: AsyncSession, bkg: Booking) -> dict[str, Any]:
+async def _enrich_booking_detail(
+    db: AsyncSession, bkg: Booking, ctx: PrincipalContext | None = None
+) -> dict[str, Any]:
     items = (await db.execute(select(BookingItem).where(BookingItem.booking_id == bkg.id))).scalars().all()
     travelers = {
         t.id: serialize_model(t)
@@ -88,7 +97,9 @@ async def _enrich_booking_detail(db: AsyncSession, bkg: Booking) -> dict[str, An
             {**serialize_model(it), "traveler": travelers.get(it.traveler_id)}
             for it in items
         ],
-        "contacts": [serialize_model(c) for c in contacts],
+        "contacts": [
+            serialize_model(c, mask_contacts=bool(ctx and ctx.role_code == "AGENT")) for c in contacts
+        ],
         "tickets": tickets,
     }
 
@@ -110,16 +121,12 @@ async def retrieve_booking(
     if not bkg:
         raise not_found("BOOKING_NOT_FOUND", "Booking not found or access not verified")
 
-    if ctx.principal_type == "passenger":
-        # FR-052 / AC-052: Verified account ownership required
-        if not ctx.passenger or not ctx.passenger.verified_at or bkg.account_id != ctx.passenger.id:
-            raise not_found("BOOKING_NOT_FOUND", "Booking not found or access not verified")
-    elif ctx.principal_type == "guest":
-        # FR-060 / AC-060: Guest session must be bound strictly to this booking ID
-        if ctx.guest_booking_id != bkg.id:
-            raise not_found("BOOKING_NOT_FOUND", "Booking not found or access not verified")
+    # FR-052 / AC-052, FR-060 / AC-060: a locator alone opens nothing
+    if ctx.principal_type == "passenger" and not (ctx.passenger and ctx.passenger.verified_at):
+        raise not_found("BOOKING_NOT_FOUND", "Booking not found or access not verified")
+    assert_booking_access(ctx, bkg)
 
-    return await _enrich_booking_detail(db, bkg)
+    return await _enrich_booking_detail(db, bkg, ctx)
 
 
 @router.post("/bookings/{id}/confirm")
@@ -132,43 +139,38 @@ async def confirm_booking_endpoint(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """API-BKG-005 (FR-061, FR-068): Confirm valid hold with accepted matching settlement."""
-    op_key = idempotency_key or str(payload.get("operation_key") or f"confirm:{id}")
-    cached = await check_idempotency(db, ctx.tenant_id, f"booking_confirm:{id}", op_key, payload)
-    if cached:
-        return cached
-
     bkg = (
         await db.execute(
             select(Booking).where(Booking.id == id, Booking.tenant_id == ctx.tenant_id).with_for_update()
         )
     ).scalar_one_or_none()
-    if not bkg:
-        raise not_found("BOOKING_NOT_FOUND", "Booking not found")
+    assert_booking_access(ctx, bkg)
+    op_key = idempotency_key or str(payload.get("operation_key") or f"confirm:{id}")
+    cached = await check_idempotency(db, ctx.tenant_id, f"booking_confirm:{id}", op_key, payload)
+    if cached:
+        return cached
 
     if bkg.status == "confirmed":
-        res = await _enrich_booking_detail(db, bkg)
+        res = await _enrich_booking_detail(db, bkg, ctx)
         await save_idempotency(db, ctx.tenant_id, ctx.actor_ref, f"booking_confirm:{id}", op_key, payload, 200, res)
         await db.commit()
         return res
 
-    # Verify matching captured settlement exists (FR-061, FR-069)
-    intents = (
-        await db.execute(select(PaymentIntent).where(PaymentIntent.booking_id == bkg.id))
-    ).scalars().all()
-    intent_ids = [pi.id for pi in intents]
-    settlement = None
-    if intent_ids:
-        stls = (
-            await db.execute(
-                select(Settlement).where(
-                    Settlement.intent_id.in_(intent_ids),
-                    Settlement.currency == bkg.currency,
-                )
+    # Verify a captured settlement for the full booking price exists (FR-061, FR-069). Fare differences paid
+    # for an exchange never count towards the original price.
+    settlement = (
+        await db.execute(
+            select(Settlement)
+            .join(PaymentIntent, PaymentIntent.id == Settlement.intent_id)
+            .where(
+                PaymentIntent.booking_id == bkg.id,
+                PaymentIntent.exchange_id.is_(None),
+                Settlement.currency == bkg.currency,
+                Settlement.amount >= bkg.total,
             )
-        ).scalars().all()
-        total_captured = sum((s.amount for s in stls), Decimal("0.0000"))
-        if total_captured >= bkg.total and stls:
-            settlement = stls[-1]
+            .order_by(Settlement.captured_at.desc())
+        )
+    ).scalars().first()
 
     if settlement is None:
         raise conflict("SETTLEMENT_REQUIRED", "Cannot confirm booking without a verified matching settlement")
@@ -180,12 +182,12 @@ async def confirm_booking_endpoint(
     if rec_case is not None:
         await db.commit()
         raise conflict(
-            "HOLD_EXPIRED",
-            "Hold expired prior to confirmation; captured funds routed to reconciliation queue",
+            "HOLD_EXPIRED" if rec_case.reason_code == "LATE_CAPTURE" else rec_case.reason_code,
+            "Booking could not be confirmed; captured funds were routed to the reconciliation queue",
             {"reconciliation_case_id": str(rec_case.id)},
         )
 
-    res = await _enrich_booking_detail(db, bkg)
+    res = await _enrich_booking_detail(db, bkg, ctx)
     await save_idempotency(db, ctx.tenant_id, ctx.actor_ref, f"booking_confirm:{id}", op_key, payload, 200, res)
     await db.commit()
     return res
@@ -227,6 +229,11 @@ async def execute_counter_sale(
             f"Shift drawer currency is {shift.currency}, cannot post {tender_currency} tender (FR-113)",
         )
 
+    # FR-066: the drawer belongs to the cashier who opened it
+    if shift.cashier_id != ctx.staff.id and ctx.role_code not in ("SUP", "SYS"):
+        raise forbidden("SHIFT_OWNER_MISMATCH", "Sell against your own open shift")
+    tender_type = str(payload.get("tender_type") or "CASH").strip().upper()
+
     eff_now = getattr(request.state, "effective_now", None) or utc_now()
     op = (await db.execute(select(Operator).where(Operator.id == ctx.tenant_id))).scalar_one()
 
@@ -236,14 +243,25 @@ async def execute_counter_sale(
         hold = (
             await db.execute(select(Hold).where(Hold.id == hold_id, Hold.tenant_id == ctx.tenant_id))
         ).scalar_one_or_none()
-        if not hold:
-            raise not_found("HOLD_NOT_FOUND", "Hold not found")
+        assert_hold_access(ctx, hold)
+        sold = (await db.execute(select(Booking.id).where(Booking.hold_id == hold_id))).scalar_one_or_none()
+        if sold:
+            raise conflict("HOLD_IN_USE", "This hold already belongs to another booking")
     else:
         selections = list(payload.get("selections") or [])
         quote_id_raw = payload.get("quote_id")
         if quote_id_raw:
             quote_id = uuid.UUID(str(quote_id_raw))
         else:
+            seat_ids = [uuid.UUID(str(s["seat_id"])) for s in selections]
+            class_by_seat = {
+                s.id: s.seat_class
+                for s in (
+                    await db.execute(
+                        select(Seat).where(Seat.id.in_(seat_ids), Seat.tenant_id == ctx.tenant_id)
+                    )
+                ).scalars().all()
+            }
             q = await create_price_quote(
                 db,
                 ctx.tenant_id,
@@ -252,7 +270,7 @@ async def execute_counter_sale(
                 from_call_id=uuid.UUID(str(payload["from_call_id"])),
                 to_call_id=uuid.UUID(str(payload["to_call_id"])),
                 traveler_count=max(len(selections), 1),
-                seat_class=str(payload.get("seat_class") or "STANDARD"),
+                seat_classes=[class_by_seat.get(sid, "STANDARD") for sid in seat_ids] or None,
                 currency=tender_currency,
                 promo_code=payload.get("promo_code"),
                 now=eff_now,
@@ -281,6 +299,12 @@ async def execute_counter_sale(
         now=eff_now,
     )
 
+    if bkg.currency != shift.currency:
+        raise conflict(
+            "SHIFT_CURRENCY_MISMATCH",
+            f"Booking is priced in {bkg.currency}; this drawer takes {shift.currency} (FR-113)",
+        )
+
     pi_doc = await next_document_number(db, ctx.tenant_id, "PAY", eff_now.year)
     pi = PaymentIntent(
         tenant_id=ctx.tenant_id,
@@ -290,9 +314,9 @@ async def execute_counter_sale(
         booking_id=bkg.id,
         amount=bkg.total,
         currency=bkg.currency,
-        provider_ref=f"CASH-{shift.doc_number}-{bkg.pnr}",
+        provider_ref=f"{tender_type}-{shift.doc_number}-{bkg.pnr}",
         operation_key=f"cash_pi:{bkg.id}",
-        tender_code=str(payload.get("tender_type") or "CASH"),
+        tender_code=tender_type,
     )
     db.add(pi)
     await db.flush()
@@ -318,25 +342,32 @@ async def execute_counter_sale(
         booking_id=bkg.id,
         shift_id=shift.id,
         agent_id=ctx.staff.id,
-        tender_type=str(payload.get("tender_type") or "CASH"),
+        tender_type=tender_type,
     )
     db.add(cs)
-    db.add(
-        CashMovement(
-            tenant_id=ctx.tenant_id,
-            created_by=ctx.actor_ref,
-            shift_id=shift.id,
-            booking_id=bkg.id,
-            amount=bkg.total,
-            movement_type="RECEIPT",
+    if tender_type == "CASH":  # only notes and coins change the drawer's expected cash (FR-114)
+        db.add(
+            CashMovement(
+                tenant_id=ctx.tenant_id,
+                created_by=ctx.actor_ref,
+                shift_id=shift.id,
+                booking_id=bkg.id,
+                amount=bkg.total,
+                movement_type="RECEIPT",
+            )
         )
-    )
     await db.flush()
 
-    await finalize_booking_confirmation(
+    _, _, failed = await finalize_booking_confirmation(
         db, ctx.tenant_id, ctx.actor_ref, bkg, stl, op_key or f"cs:{cs.id}", now=eff_now
     )
-    bkg_detail = await _enrich_booking_detail(db, bkg)
+    if failed is not None:
+        # Nothing has been handed over yet, so the whole sale rolls back and the agent returns the tender
+        raise conflict(
+            "HOLD_EXPIRED" if failed.reason_code == "LATE_CAPTURE" else failed.reason_code,
+            "The sale could not be confirmed and nothing was recorded; return the tender and start again",
+        )
+    bkg_detail = await _enrich_booking_detail(db, bkg, ctx)
     res = {**serialize_model(cs), "booking": bkg_detail}
     await save_idempotency(db, ctx.tenant_id, ctx.actor_ref, "counter_sales_sell", op_key, payload, 200, res)
     await db.commit()
@@ -356,27 +387,50 @@ async def initiate_payment_intent(
     if not op_key:
         raise unprocessable("OPERATION_KEY_REQUIRED", "operation_key or Idempotency-Key is required")
 
+    eff_now = getattr(request.state, "effective_now", None) or utc_now()
+    exchange: Exchange | None = None
+    if payload.get("exchange_id"):
+        exchange = (
+            await db.execute(
+                select(Exchange).where(
+                    Exchange.id == uuid.UUID(str(payload["exchange_id"])), Exchange.tenant_id == ctx.tenant_id
+                )
+            )
+        ).scalar_one_or_none()
+        if not exchange:
+            raise not_found("EXCHANGE_NOT_FOUND", "Exchange not found")
+        old_item = (
+            await db.execute(select(BookingItem).where(BookingItem.id == exchange.old_item_id))
+        ).scalar_one()
+        booking_id = old_item.booking_id
+    else:
+        booking_id = uuid.UUID(str(payload["booking_id"]))
+    bkg = (
+        await db.execute(select(Booking).where(Booking.id == booking_id, Booking.tenant_id == ctx.tenant_id))
+    ).scalar_one_or_none()
+    assert_booking_access(ctx, bkg)
     cached = await check_idempotency(db, ctx.tenant_id, "payment_intents_initiate", op_key, payload)
     if cached:
         return cached
 
-    eff_now = getattr(request.state, "effective_now", None) or utc_now()
-    booking_id = uuid.UUID(str(payload["booking_id"]))
-    bkg = (
-        await db.execute(select(Booking).where(Booking.id == booking_id, Booking.tenant_id == ctx.tenant_id))
-    ).scalar_one_or_none()
-    if not bkg:
-        raise not_found("BOOKING_NOT_FOUND", "Booking not found")
-
-    hold = (await db.execute(select(Hold).where(Hold.id == bkg.hold_id))).scalar_one()
+    hold_id = exchange.new_hold_id if exchange else bkg.hold_id
+    hold = (await db.execute(select(Hold).where(Hold.id == hold_id))).scalar_one()
     if hold.status != "active" or (ensure_utc(hold.expires_at) or eff_now) <= eff_now:
         raise conflict("HOLD_EXPIRED", "Cannot initiate payment on an expired hold")
 
-    # Bind strictly to booking's expected total and currency unless explicit exchange delta is supplied
-    expected_amount = Decimal(str(payload.get("amount") or bkg.total)).quantize(Decimal("0.01"))
-    expected_curr = str(payload.get("currency") or bkg.currency)
-    if not payload.get("is_exchange_delta") and (expected_amount != bkg.total.quantize(Decimal("0.01")) or expected_curr != bkg.currency):
-        raise conflict("AMOUNT_MISMATCH", "Payment intent must match reservation total and currency")
+    # The server decides what is owed: the booking total, or the exchange difference (FR-069, FR-091)
+    expected_amount, expected_curr = bkg.total.quantize(Decimal("0.01")), bkg.currency
+    if exchange:
+        if exchange.status not in ("proposed", "secured") or exchange.settlement_id:
+            raise conflict("INVALID_STATE", "This exchange is not waiting for a payment")
+        expected_amount = (await exchange_terms(db, old_item, hold)).delta
+        if expected_amount <= Decimal("0"):
+            raise conflict("NO_PAYMENT_DUE", "This exchange has no fare difference to pay")
+    if payload.get("amount") is not None and (
+        Decimal(str(payload["amount"])).quantize(Decimal("0.01")) != expected_amount
+        or str(payload.get("currency") or expected_curr) != expected_curr
+    ):
+        raise conflict("AMOUNT_MISMATCH", "Payment intent must match the amount and currency due")
 
     doc_no = await next_document_number(db, ctx.tenant_id, "PAY", eff_now.year)
     provider_ref = f"PSP-{doc_no}-{uuid.uuid4().hex[:6].upper()}"
@@ -386,6 +440,7 @@ async def initiate_payment_intent(
         doc_number=doc_no,
         status="pending",
         booking_id=bkg.id,
+        exchange_id=exchange.id if exchange else None,
         amount=expected_amount,
         currency=expected_curr,
         provider_ref=provider_ref,
@@ -428,19 +483,59 @@ async def ingest_provider_webhook(
 ) -> dict[str, Any]:
     """API-PAY-007 (FR-071..FR-075, SEC-12): Authenticate, deduplicate, and reconcile PSP callback."""
     raw_bytes = await request.body()
-    # Authenticate either via HMAC X-Webhook-Signature header OR authorized staff/service worker with pay.provider_events:M
-    sig_ok = verify_webhook_signature(raw_bytes, x_webhook_signature)
-    staff_ok = ctx is not None and (
-        ctx.role_code == "SYS" or bool(ctx.permissions.get("PAY", {}).get("manage"))
-    )
-    if not sig_ok and not staff_ok:
+    # SEC-12: a capture is evidence from the provider, so only a signature over this exact body is accepted.
+    # No signed-in role can assert that money arrived.
+    if not verify_webhook_signature(raw_bytes, x_webhook_signature):
         raise unauthorized("INVALID_PROVIDER_SIGNATURE", "Provider callback signature verification failed")
 
     tid = await resolve_public_tenant_id(db, ctx, payload.get("operator_code"))
     eff_now = getattr(request.state, "effective_now", None) or utc_now()
-    actor = ctx.actor_ref if ctx else "worker:psp_webhook"
+    return await record_provider_capture(
+        db, tid, "worker:psp_webhook", payload, eff_now, str(idempotency_key or "")
+    )
 
-    event_ref = str(payload.get("provider_event_ref") or idempotency_key or "")
+
+@router.post("/payment-intents/{id}/sandbox-pay")
+async def pay_intent_in_sandbox(
+    id: uuid.UUID,
+    request: Request,
+    ctx: PrincipalContext = Depends(require_permission("pay.payment_intents:M")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Stand-in for the provider's hosted page while no PSP is configured; absent in production.
+
+    It runs the same capture path as a signed callback, for the caller's own pending intent only.
+    """
+    if settings.ENVIRONMENT == "production" or settings.PSP_GATEWAY_URL.strip():
+        raise not_found("NOT_FOUND", "Not found")
+    pi = (
+        await db.execute(select(PaymentIntent).where(PaymentIntent.id == id, PaymentIntent.tenant_id == ctx.tenant_id))
+    ).scalar_one_or_none()
+    if not pi:
+        raise not_found("PAYMENT_INTENT_NOT_FOUND", "Payment intent not found")
+    assert_booking_access(
+        ctx, (await db.execute(select(Booking).where(Booking.id == pi.booking_id))).scalar_one_or_none()
+    )
+    return await record_provider_capture(
+        db,
+        ctx.tenant_id,
+        "sandbox:psp",
+        {
+            "provider_event_ref": f"sandbox-{pi.id}",
+            "provider_ref": pi.provider_ref,
+            "amount": str(pi.amount.quantize(Decimal("0.01"))),
+            "currency": pi.currency,
+            "merchant": settings.PSP_MERCHANT,
+        },
+        getattr(request.state, "effective_now", None) or utc_now(),
+    )
+
+
+async def record_provider_capture(
+    db: AsyncSession, tid: uuid.UUID, actor: str, payload: dict[str, Any], eff_now, fallback_ref: str = ""
+) -> dict[str, Any]:
+    """FR-071..FR-075: deduplicate, match, settle and confirm one authenticated provider capture."""
+    event_ref = str(payload.get("provider_event_ref") or fallback_ref)
     if not event_ref:
         raise unprocessable("EVENT_REF_REQUIRED", "provider_event_ref is required")
 
@@ -562,6 +657,19 @@ async def ingest_provider_webhook(
     db.add(stl)
     await db.flush()
 
+    if pi.exchange_id:
+        ended = await settle_exchange_difference(db, tid, actor, pi.exchange_id, stl, eff_now)
+        if ended is not None:
+            ended.provider_event_id = pev.id
+        await db.commit()
+        return {
+            "acknowledged": True,
+            "outcome": "late_capture_reconciliation" if ended else "exchange_difference_settled",
+            "settlement_id": str(stl.id),
+            "exchange_id": str(pi.exchange_id),
+            "reconciliation_case_id": str(ended.id) if ended else None,
+        }
+
     bkg = (await db.execute(select(Booking).where(Booking.id == pi.booking_id).with_for_update())).scalar_one()
     bkg, tkts, late_case = await finalize_booking_confirmation(
         db, tid, actor, bkg, stl, f"webhook:{event_ref}", now=eff_now
@@ -572,6 +680,7 @@ async def ingest_provider_webhook(
         return {
             "acknowledged": True,
             "outcome": "late_capture_reconciliation",
+            "reason_code": late_case.reason_code,
             "settlement_id": str(stl.id),
             "reconciliation_case_id": str(late_case.id),
             "tickets_issued": 0,
@@ -606,18 +715,31 @@ async def reconcile_settlement_currency(
         if stl.currency == "USD"
         else stl.amount.quantize(Decimal("0.01"))
     )
-    await post_balanced_journal(
-        db,
-        ctx.tenant_id,
-        ctx.actor_ref,
-        event_ref=f"settlement:{stl.id}",
-        currency=stl.currency,
-        lines=[
-            ("100", stl.amount, Decimal("0.0000"), "Reconciled settlement clearing"),
-            ("230", Decimal("0.0000"), stl.amount, "Reconciled passenger advances"),
-        ],
-        settlement_id=stl.id,
-    )
+    # A settlement is journaled once, as passenger advances or as an unapplied receipt; never both
+    posted = (
+        await db.execute(
+            select(JournalExport.id)
+            .where(
+                JournalExport.tenant_id == ctx.tenant_id,
+                JournalExport.event_ref.in_([f"settlement:{stl.id}", f"late_capture:{stl.id}"]),
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if posted is None:
+        await post_balanced_journal(
+            db,
+            ctx.tenant_id,
+            ctx.actor_ref,
+            event_ref=f"settlement:{stl.id}",
+            currency=stl.currency,
+            lines=[
+                ("100", stl.amount, Decimal("0.0000"), "Reconciled settlement clearing"),
+                ("230", Decimal("0.0000"), stl.amount, "Reconciled passenger advances"),
+            ],
+            settlement_id=stl.id,
+        )
+    await record_audit_event(db, ctx.tenant_id, ctx.actor_ref, "SETTLEMENT_RECONCILED", f"settlement:{stl.id}")
     await db.commit()
     return {
         **serialize_model(stl),
@@ -657,6 +779,8 @@ async def resolve_reconciliation_case(
     rc.resolution_code = str(payload.get("resolution_code") or "REFUND_OR_ADJUSTED")
     if ctx.staff:
         rc.owner_id = ctx.staff.id
+    if rc.status == "open":
+        transition_doc_status(rc, "investigating")
     transition_doc_status(rc, "resolved")
     await record_audit_event(
         db, ctx.tenant_id, ctx.actor_ref, "RECONCILIATION_RESOLVED", f"case:{rc.id}", rc.resolution_code
@@ -679,10 +803,15 @@ async def issue_ticket_action(
     ).scalar_one_or_none()
     if not tkt:
         raise not_found("TICKET_NOT_FOUND", "Ticket not found")
-    item = (await db.execute(select(BookingItem).where(BookingItem.id == tkt.item_id))).scalar_one()
-    bkg = (await db.execute(select(Booking).where(Booking.id == item.booking_id))).scalar_one()
-    active = await issue_ticket_for_item(db, ctx.tenant_id, ctx.actor_ref, bkg, item, revision=tkt.revision)
-    await db.commit()
+    await assert_item_access(db, ctx, tkt.item_id)
+    # FR-077: repeating issuance returns the live ticket; a void or superseded one is never revived
+    active = (
+        await db.execute(
+            select(Ticket).where(Ticket.item_id == tkt.item_id, Ticket.status.in_(["issued", "boarded"]))
+        )
+    ).scalars().first()
+    if not active:
+        raise conflict("INVALID_STATE", "This entitlement has no active ticket to return")
     return serialize_model(active)
 
 
@@ -699,6 +828,7 @@ async def reissue_ticket_action(
     ).scalar_one_or_none()
     if not tkt:
         raise not_found("TICKET_NOT_FOUND", "Ticket not found")
+    await assert_item_access(db, ctx, tkt.item_id)
     if tkt.status != "issued":
         raise conflict("INVALID_STATE", f"Cannot reissue ticket in status '{tkt.status}'")
     assert_row_version(tkt, payload.get("row_version"))
@@ -728,6 +858,7 @@ async def verify_ticket_token(
     if not tok:
         raise not_found("TOKEN_NOT_FOUND", "Ticket token not found")
     tkt = (await db.execute(select(Ticket).where(Ticket.id == tok.ticket_id))).scalar_one()
+    await assert_item_access(db, ctx, tkt.item_id)
     now = utc_now()
     if not tok.active or tkt.status == "superseded":
         raise conflict("TOKEN_SUPERSEDED", "Ticket credential has been superseded")
@@ -761,10 +892,7 @@ async def download_ticket_artifact(
     bkg = (await db.execute(select(Booking).where(Booking.id == item.booking_id))).scalar_one()
 
     # SEC-04: Enforce passenger/guest ownership
-    if ctx.principal_type == "passenger" and (not ctx.passenger or bkg.account_id != ctx.passenger.id):
-        raise forbidden("OWNERSHIP_REQUIRED", "Passenger does not own this ticket")
-    if ctx.principal_type == "guest" and ctx.guest_booking_id != bkg.id:
-        raise forbidden("OWNERSHIP_REQUIRED", "Guest grant is not scoped to this booking")
+    assert_booking_access(ctx, bkg)
 
     # FR-082 / AC-082: Ensure PDF bytes exist; if missing, regenerate strictly from frozen art.snapshot!
     existing_bytes = await get_private_object(art.object_key)
@@ -799,10 +927,7 @@ async def stream_ticket_artifact_pdf(
     tkt = (await db.execute(select(Ticket).where(Ticket.id == art.ticket_id))).scalar_one()
     item = (await db.execute(select(BookingItem).where(BookingItem.id == tkt.item_id))).scalar_one()
     bkg = (await db.execute(select(Booking).where(Booking.id == item.booking_id))).scalar_one()
-    if ctx.principal_type == "passenger" and (not ctx.passenger or bkg.account_id != ctx.passenger.id):
-        raise forbidden("OWNERSHIP_REQUIRED", "Passenger does not own this ticket")
-    if ctx.principal_type == "guest" and ctx.guest_booking_id != bkg.id:
-        raise forbidden("OWNERSHIP_REQUIRED", "Guest grant is not scoped to this booking")
+    assert_booking_access(ctx, bkg)
 
     req_locale = locale if locale in ("en", "km", "zh") else None
     if req_locale and req_locale != art.locale:
@@ -834,12 +959,30 @@ async def resend_ticket_delivery(
     ).scalar_one_or_none()
     if not prev:
         raise not_found("DELIVERY_ATTEMPT_NOT_FOUND", "Delivery attempt not found")
+    tkt = (await db.execute(select(Ticket).where(Ticket.id == prev.ticket_id))).scalar_one()
+    await assert_item_access(db, ctx, tkt.item_id)
+    if tkt.status != "issued":
+        raise conflict("INVALID_STATE", f"Cannot resend a ticket in status '{tkt.status}'")
+
+    item = (await db.execute(select(BookingItem).where(BookingItem.id == tkt.item_id))).scalar_one()
+    recipient, channel = await booking_contact(db, item.booking_id)
+    if not recipient:
+        raise conflict("CONTACT_REQUIRED", "This booking has no contact to send the ticket to")
+    snap = tkt.snapshot or {}
+    result = await deliver_outbound_message(
+        channel,
+        recipient,
+        f"ICT BMC OBRS ticket {tkt.serial}",
+        f"Booking {snap.get('pnr')}: ticket {tkt.serial} revision {tkt.revision}, seat {snap.get('seat_label')}, "
+        f"{snap.get('from_station_name')} to {snap.get('to_station_name')}, departure {snap.get('departure_local')}. "
+        "Open My Trips to download the boarding pass.",
+    )
     retry = DeliveryAttempt(
         tenant_id=ctx.tenant_id,
         created_by=ctx.actor_ref,
-        ticket_id=prev.ticket_id,
-        channel=str(payload.get("channel") or prev.channel),
-        outcome=str(payload.get("simulated_outcome") or "sent"),
+        ticket_id=tkt.id,
+        channel=channel,
+        outcome=delivery_outcome(result),
         provider_ref=f"resend-{uuid.uuid4().hex[:8]}",
     )
     db.add(retry)

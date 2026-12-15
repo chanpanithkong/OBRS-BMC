@@ -9,9 +9,9 @@ from app.core.security import utc_now
 # Appendix H: Business Document Status Transitions (exact allowed transitions)
 ALLOWED_STATUS_TRANSITIONS: dict[str, dict[str, set[str]]] = {
     "trips": {
-        "draft": {"published", "cancelled"},
+        "draft": {"published"},
         "published": {"boarding", "cancelled"},
-        "boarding": {"departed", "cancelled"},
+        "boarding": {"departed"},
         "departed": {"completed"},
         "completed": set(),
         "cancelled": set(),
@@ -36,7 +36,7 @@ ALLOWED_STATUS_TRANSITIONS: dict[str, dict[str, set[str]]] = {
         "cancelled": set(),
     },
     "reconciliation_cases": {
-        "open": {"investigating", "resolved"},
+        "open": {"investigating"},
         "investigating": {"resolved"},
         "resolved": set(),
     },
@@ -54,9 +54,9 @@ ALLOWED_STATUS_TRANSITIONS: dict[str, dict[str, set[str]]] = {
     },
     "refunds": {
         "requested": {"approved", "rejected"},
-        "approved": {"submitted", "paid"},
+        "approved": {"submitted"},
         "submitted": {"paid", "reconciliation"},
-        "reconciliation": {"paid"},
+        "reconciliation": set(),
         "paid": set(),
         "rejected": set(),
     },
@@ -65,19 +65,19 @@ ALLOWED_STATUS_TRANSITIONS: dict[str, dict[str, set[str]]] = {
         "resolved": set(),
     },
     "swaps": {
-        "draft": {"frozen", "aborted"},
+        "draft": {"frozen"},
         "frozen": {"committed", "aborted"},
         "committed": set(),
         "aborted": set(),
     },
     "shifts": {
-        "open": {"counted", "closed"},
+        "open": {"counted"},
         "counted": {"closed"},
         "closed": set(),
     },
     "imports": {
         "staged": {"validated", "rejected"},
-        "validated": {"committed", "rejected"},
+        "validated": {"committed"},
         "committed": set(),
         "rejected": set(),
     },

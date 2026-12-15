@@ -6,39 +6,38 @@ from typing import Any
 import uuid
 
 from fastapi import APIRouter, Body, Depends, Header, Request
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.database import get_db
-from app.core.deps import PrincipalContext, require_permission
+from app.core.deps import PrincipalContext, assert_mfa, has_flag, require_permission, verify_station_scope
 from app.core.exceptions import conflict, forbidden, not_found, unprocessable
+from app.core.ownership import assert_booking_access, assert_hold_access, assert_item_access, is_staff
 from app.core.security import ensure_utc, sha256_hex, utc_now
 from app.models import (
-    Account,
     BoardingEvent,
     Booking,
     BookingItem,
     Cancellation,
-    Contact,
+    CashMovement,
+    CounterSale,
     DeviceAssignment,
     Exchange,
     Hold,
-    HoldItem,
     Incident,
-    InventoryEvent,
     LegInventory,
     Manifest,
     Message,
     Notice,
     PaymentIntent,
     Policy,
-    Preference,
-    Quote,
     Reaccommodation,
     Refund,
     Scan,
     Seat,
     Settlement,
+    Shift,
     Station,
     StopCall,
     Swap,
@@ -60,7 +59,15 @@ from app.services.common import (
     serialize_model,
     transition_doc_status,
 )
-from app.services.domain_service import issue_ticket_for_item, resolve_call_ordinals
+from app.services.change_service import (
+    cancel_departure,
+    cancel_item,
+    exchange_terms,
+    move_item_to_hold,
+    open_reaccommodation_cases,
+)
+from app.services.domain_service import issue_ticket_for_item, release_or_expire_hold
+from app.services.messaging_service import DISPATCHED_STATES, booking_contact, dispatch_message
 
 router = APIRouter()
 
@@ -80,10 +87,13 @@ async def _compute_cancellation_quote(
     dep_at = ensure_utc(tc_board.revised_departure or tc_board.departure_at) if tc_board else None
     cutoff_instant = dep_at - timedelta(minutes=policy.cutoff_minutes) if dep_at else None
     within_cutoff = cutoff_instant is None or now <= cutoff_instant
+    trip_status = (await db.execute(select(Trip.status).where(Trip.id == item.trip_id))).scalar_one()
+    operator_cancelled = trip_status == "cancelled"
 
     paid_fare = Decimal(str(item.fare)).quantize(Decimal("0.01"))
     penalty = Decimal(str(policy.penalty)).quantize(Decimal("0.01")) if within_cutoff else paid_fare
-    penalty = min(penalty, paid_fare)
+    # FR-109: the passenger pays nothing when the operator withdrew the departure
+    penalty = Decimal("0.00") if operator_cancelled else min(penalty, paid_fare)
     # FR-040 & FR-092: Nonrefundable booking fee retained
     refundable_amount = max(paid_fare - penalty, Decimal("0.00")).quantize(Decimal("0.01"))
     return {
@@ -101,7 +111,7 @@ async def _compute_cancellation_quote(
         "cutoff_minutes": policy.cutoff_minutes,
         "boarding_departure_at": dep_at.isoformat() if dep_at else None,
         "cutoff_instant": cutoff_instant.isoformat() if cutoff_instant else None,
-        "eligible": within_cutoff and item.item_state == "active",
+        "eligible": (within_cutoff or operator_cancelled) and item.item_state == "active",
     }
 
 
@@ -126,6 +136,7 @@ async def preview_cancellation(
         ).scalar_one_or_none()
         if not item:
             raise not_found("CANCELLATION_NOT_FOUND", "Cancellation or booking item not found")
+    await assert_item_access(db, ctx, item.id)
     return await _compute_cancellation_quote(db, item, eff_now)
 
 
@@ -140,11 +151,17 @@ async def commit_item_cancellation(
 ) -> dict[str, Any]:
     """API-CHG-010 (FR-088, FR-089, WF-06): Cancel single item without voiding group; serialize against boarding."""
     op_key = idempotency_key or payload.get("operation_key")
+    eff_now = getattr(request.state, "effective_now", None) or utc_now()
+    item_id = (
+        await db.execute(
+            select(Cancellation.item_id).where(Cancellation.id == id, Cancellation.tenant_id == ctx.tenant_id)
+        )
+    ).scalar_one_or_none() or id
+    await assert_item_access(db, ctx, item_id)
     cached = await check_idempotency(db, ctx.tenant_id, f"cancel_commit:{id}", op_key, payload)
     if cached:
         return cached
 
-    eff_now = getattr(request.state, "effective_now", None) or utc_now()
     cn = (
         await db.execute(
             select(Cancellation)
@@ -183,67 +200,35 @@ async def commit_item_cancellation(
             await db.execute(select(BookingItem).where(BookingItem.id == cn.item_id).with_for_update())
         ).scalar_one()
 
-    bkg = (await db.execute(select(Booking).where(Booking.id == item.booking_id).with_for_update())).scalar_one()
-    if ctx.principal_type == "passenger" and (not ctx.passenger or bkg.account_id != ctx.passenger.id):
-        raise forbidden("OWNERSHIP_REQUIRED", "Passenger does not own this booking")
-    if ctx.principal_type == "guest" and ctx.guest_booking_id != bkg.id:
-        raise forbidden("OWNERSHIP_REQUIRED", "Guest session not scoped to this booking")
-
-    # FR-089 / AC-089: Serialize cancellation against boarding under row lock!
-    tkts = (
-        await db.execute(select(Ticket).where(Ticket.item_id == item.id).with_for_update())
-    ).scalars().all()
-    if any(t.status == "boarded" for t in tkts):
-        raise conflict("ALREADY_BOARDED", "Cannot voluntarily cancel a boarded entitlement")
-    if item.item_state == "cancelled":
-        raise conflict("INVALID_STATE", "Booking item is already cancelled")
-
     calc = await _compute_cancellation_quote(db, item, eff_now)
-    if not calc["eligible"] and not payload.get("supervisor_override"):
-        raise conflict("CUTOFF_PASSED", "Cancellation cutoff at boarding stop has passed")
+    override = bool(payload.get("supervisor_override"))
+    reason = str(payload.get("reason") or payload.get("reason_code") or "").strip()
+    if override:
+        # BR-AUD-01: waiving the cutoff is a privileged decision with a recorded reason
+        assert_mfa(ctx)
+        if ctx.role_code not in ("SUP", "SYS"):
+            raise forbidden("SUPERVISOR_REQUIRED", "Only a Station Supervisor can cancel after the cutoff")
+        if not reason:
+            raise unprocessable("REASON_REQUIRED", "A reason is mandatory for a cutoff override")
+    if not calc["eligible"] and not override and item.item_state == "active":
+        boarded = (
+            await db.execute(select(Ticket.id).where(Ticket.item_id == item.id, Ticket.status == "boarded").limit(1))
+        ).scalar_one_or_none()
+        if not boarded:
+            raise conflict("CUTOFF_PASSED", "Cancellation cutoff at boarding stop has passed")
 
-    cn.penalty = Decimal(calc["penalty"])
-    cn.state_code = "committed"
-    cn.row_version += 1
-    item.item_state = "cancelled"
-    item.row_version += 1
-
-    # Void only this traveler's active ticket & invalidate its token (FR-088)
-    for t in tkts:
-        if t.status == "issued":
-            transition_doc_status(t, "void")
-            toks = (await db.execute(select(TicketToken).where(TicketToken.ticket_id == t.id))).scalars().all()
-            for tk in toks:
-                tk.active = False
-
-    # Release ONLY this item's seat-legs
-    sold_cells = (
-        await db.execute(
-            select(LegInventory)
-            .where(LegInventory.trip_id == item.trip_id, LegInventory.booking_item_id == item.id)
-            .with_for_update()
-        )
-    ).scalars().all()
-    for cell in sold_cells:
-        cell.state_code = "free"
-        cell.booking_item_id = None
-        cell.version += 1
-        db.add(
-            InventoryEvent(
-                tenant_id=ctx.tenant_id,
-                created_by=ctx.actor_ref,
-                trip_id=item.trip_id,
-                seat_id=cell.seat_id,
-                leg_no=cell.leg_no,
-                event_code="CANCELLED_RELEASE",
-                occurred_at=eff_now,
-            )
-        )
-
-    # Check if ALL items on the booking are now cancelled; if at least 1 remains active, keep booking confirmed!
-    all_items = (await db.execute(select(BookingItem).where(BookingItem.booking_id == bkg.id))).scalars().all()
-    if all(it.item_state == "cancelled" for it in all_items) and bkg.status == "confirmed":
-        transition_doc_status(bkg, "cancelled")
+    bkg = await cancel_item(
+        db, ctx.tenant_id, ctx.actor_ref, item, cn, Decimal(calc["penalty"]), eff_now
+    )
+    await record_audit_event(
+        db,
+        ctx.tenant_id,
+        ctx.actor_ref,
+        "ITEM_CANCELLED_OVERRIDE" if override else "ITEM_CANCELLED",
+        f"booking:{bkg.id}",
+        reason or cn.reason_code,
+        {"item_id": str(item.id), "penalty": calc["penalty"]},
+    )
 
     res = {
         **serialize_model(cn),
@@ -268,13 +253,16 @@ async def preview_exchange(
     ).scalar_one_or_none()
     if not ex:
         raise not_found("EXCHANGE_NOT_FOUND", "Exchange not found")
+    await assert_item_access(db, ctx, ex.old_item_id)
     old_item = (await db.execute(select(BookingItem).where(BookingItem.id == ex.old_item_id))).scalar_one()
     new_hold = (await db.execute(select(Hold).where(Hold.id == ex.new_hold_id))).scalar_one()
-    new_quote = (await db.execute(select(Quote).where(Quote.id == new_hold.quote_id))).scalar_one()
     traveler = (await db.execute(select(Traveler).where(Traveler.id == old_item.traveler_id))).scalar_one()
     pol = (await db.execute(select(Policy).where(Policy.id == old_item.policy_id))).scalar_one()
-    new_unit = Decimal(str((new_quote.fare_breakdown or {}).get("net_unit_fare", new_quote.amount)))
-    delta = (new_unit - old_item.fare).quantize(Decimal("0.01"))
+    if ex.status in ("proposed", "secured"):
+        terms = await exchange_terms(db, old_item, new_hold)
+        new_fare, delta = terms.new_fare, terms.delta
+    else:
+        new_fare, delta = old_item.fare, ex.fare_delta
     return {
         "exchange_id": str(ex.id),
         "status": ex.status,
@@ -282,9 +270,9 @@ async def preview_exchange(
         "old_item_id": str(old_item.id),
         "old_fare": str(old_item.fare.quantize(Decimal("0.01"))),
         "new_hold_id": str(new_hold.id),
-        "new_fare": str(new_unit),
-        "fare_delta": str(delta),
-        "additional_payment_required": delta > Decimal("0"),
+        "new_fare": str(new_fare.quantize(Decimal("0.01"))),
+        "fare_delta": str(delta.quantize(Decimal("0.01"))),
+        "additional_payment_required": delta > Decimal("0") and ex.settlement_id is None,
         "policy_version": pol.version,
     }
 
@@ -300,10 +288,6 @@ async def commit_exchange(
 ) -> dict[str, Any]:
     """API-CHG-017 (FR-078, FR-090, FR-091, WF-07): Secure replacement & positive delta before relinquishing original."""
     op_key = idempotency_key or payload.get("operation_key")
-    cached = await check_idempotency(db, ctx.tenant_id, f"exchange_commit:{id}", op_key, payload)
-    if cached:
-        return cached
-
     eff_now = getattr(request.state, "effective_now", None) or utc_now()
     ex = (
         await db.execute(
@@ -312,7 +296,13 @@ async def commit_exchange(
     ).scalar_one_or_none()
     if not ex:
         raise not_found("EXCHANGE_NOT_FOUND", "Exchange not found")
+    await assert_item_access(db, ctx, ex.old_item_id)
+    cached = await check_idempotency(db, ctx.tenant_id, f"exchange_commit:{id}", op_key, payload)
+    if cached:
+        return cached
     assert_row_version(ex, payload.get("row_version"))
+    if ex.status not in ("proposed", "secured"):
+        raise conflict("INVALID_STATE", f"This exchange is already {ex.status}")
 
     old_item = (
         await db.execute(select(BookingItem).where(BookingItem.id == ex.old_item_id).with_for_update())
@@ -323,6 +313,10 @@ async def commit_exchange(
     ).scalars().all()
     if any(t.status == "boarded" for t in old_tkts):
         raise conflict("ALREADY_BOARDED", "Cannot exchange an already-boarded ticket")
+    if old_item.item_state != "active" or bkg.status != "confirmed":
+        raise conflict("INVALID_STATE", "Only an active item on a confirmed booking can be exchanged")
+    if not (await _compute_cancellation_quote(db, old_item, eff_now))["eligible"]:
+        raise conflict("CUTOFF_PASSED", "The change cutoff at the boarding stop has passed (FR-087)")
 
     # FR-090 / AC-090: Verify replacement hold is active & unexpired BEFORE touching old ticket!
     new_hold = (
@@ -333,90 +327,42 @@ async def commit_exchange(
             "REPLACEMENT_HOLD_INVALID",
             "Replacement seat hold expired or unavailable; original ticket preserved (FR-090)",
         )
+    assert_hold_access(ctx, new_hold)
 
-    new_quote = (await db.execute(select(Quote).where(Quote.id == new_hold.quote_id))).scalar_one()
-    new_unit = Decimal(str((new_quote.fare_breakdown or {}).get("net_unit_fare", new_quote.amount))).quantize(
-        Decimal("0.01")
-    )
-    delta = (new_unit - old_item.fare).quantize(Decimal("0.01"))
-    ex.fare_delta = delta
+    terms = await exchange_terms(db, old_item, new_hold)
+    ex.fare_delta = terms.delta
 
-    # FR-091 / AC-091: Positive fare difference requires verified additional settlement before commit!
-    if delta > Decimal("0.00"):
-        stl_id = payload.get("settlement_id") or ex.settlement_id
-        stl = (
+    # FR-091 / AC-091: only money captured for this very exchange covers its fare difference
+    if terms.delta > Decimal("0.00"):
+        paid = (
             (
                 await db.execute(
-                    select(Settlement).where(
-                        Settlement.id == uuid.UUID(str(stl_id)),
-                        Settlement.tenant_id == ctx.tenant_id,
-                    )
+                    select(Settlement)
+                    .join(PaymentIntent, PaymentIntent.id == Settlement.intent_id)
+                    .where(Settlement.id == ex.settlement_id, PaymentIntent.exchange_id == ex.id)
                 )
             ).scalar_one_or_none()
-            if stl_id
+            if ex.settlement_id
             else None
         )
-        if not stl or stl.amount < delta:
+        if not paid or paid.currency != terms.currency or paid.amount < terms.delta:
             raise conflict(
                 "FARE_DIFFERENCE_UNPAID",
-                f"Positive fare difference of {bkg.currency} {delta} must be settled before exchange commits (FR-091)",
+                f"Positive fare difference of {terms.currency} {terms.delta} must be settled before exchange commits (FR-091)",
             )
-        ex.settlement_id = stl.id
 
     if ex.status == "proposed":
         transition_doc_status(ex, "secured")
-
-    # Atomically consume new hold, release old legs, supersede old ticket, and issue rev+1 on updated item
-    h_item = (await db.execute(select(HoldItem).where(HoldItem.hold_id == new_hold.id))).scalars().first()
-    if not h_item:
-        raise conflict("INVALID_HOLD", "Replacement hold contains no seat items")
-
-    old_cells = (
-        await db.execute(
-            select(LegInventory)
-            .where(LegInventory.trip_id == old_item.trip_id, LegInventory.booking_item_id == old_item.id)
-            .with_for_update()
-        )
-    ).scalars().all()
-    new_cells = (
-        await db.execute(
-            select(LegInventory)
-            .where(
-                LegInventory.trip_id == new_hold.trip_id,
-                LegInventory.hold_id == new_hold.id,
-                LegInventory.state_code == "held",
-            )
-            .with_for_update()
-        )
-    ).scalars().all()
-    if not new_cells:
-        raise conflict("REPLACEMENT_HOLD_LOST", "Replacement legs are no longer held; original ticket retained")
-
-    for oc in old_cells:
-        oc.state_code = "free"
-        oc.booking_item_id = None
-        oc.version += 1
-
-    old_item.trip_id = new_hold.trip_id
-    old_item.seat_id = h_item.seat_id
-    old_item.from_call_id = h_item.from_call_id
-    old_item.to_call_id = h_item.to_call_id
-    old_item.fare = new_unit
-    old_item.row_version += 1
-
-    transition_doc_status(new_hold, "consumed")
-    for nc in new_cells:
-        nc.state_code = "sold"
-        nc.hold_id = None
-        nc.booking_item_id = old_item.id
-        nc.version += 1
-
-    max_rev = max((t.revision for t in old_tkts), default=1)
-    new_tkt = await issue_ticket_for_item(
-        db, ctx.tenant_id, ctx.actor_ref, bkg, old_item, revision=max_rev + 1, now=eff_now
+    new_tkt = await move_item_to_hold(
+        db, ctx.tenant_id, ctx.actor_ref, old_item, new_hold, eff_now, "EXCHANGE"
     )
+    old_item.fare = terms.new_fare
     ex.new_item_id = old_item.id
     transition_doc_status(ex, "committed")
+    await record_audit_event(
+        db, ctx.tenant_id, ctx.actor_ref, "EXCHANGE_COMMITTED", f"booking:{bkg.id}", None,
+        {"exchange_id": str(ex.id), "fare_delta": str(terms.delta)},
+    )
 
     res = {**serialize_model(ex), "new_ticket": serialize_model(new_tkt)}
     await save_idempotency(db, ctx.tenant_id, ctx.actor_ref, f"exchange_commit:{id}", op_key, payload, 200, res)
@@ -436,10 +382,6 @@ async def request_refund(
     op_key = str(idempotency_key or payload.get("operation_key") or "")
     if not op_key:
         raise unprocessable("OPERATION_KEY_REQUIRED", "operation_key or Idempotency-Key is required")
-    cached = await check_idempotency(db, ctx.tenant_id, "refunds_request", op_key, payload)
-    if cached:
-        return cached
-
     eff_now = getattr(request.state, "effective_now", None) or utc_now()
     settlement_id = uuid.UUID(str(payload["settlement_id"]))
     stl = (
@@ -449,6 +391,17 @@ async def request_refund(
     ).scalar_one_or_none()
     if not stl:
         raise not_found("SETTLEMENT_NOT_FOUND", "Source settlement not found")
+    paid_for = (
+        await db.execute(
+            select(Booking)
+            .join(PaymentIntent, PaymentIntent.booking_id == Booking.id)
+            .where(PaymentIntent.id == stl.intent_id)
+        )
+    ).scalar_one()
+    assert_booking_access(ctx, paid_for)
+    cached = await check_idempotency(db, ctx.tenant_id, "refunds_request", op_key, payload)
+    if cached:
+        return cached
 
     cancel_id = uuid.UUID(str(payload["cancel_id"])) if payload.get("cancel_id") else None
     if cancel_id:
@@ -476,6 +429,10 @@ async def request_refund(
         req_amt = Decimal(str(payload.get("amount") or computed_amt)).quantize(Decimal("0.01"))
         if req_amt > computed_amt:
             raise conflict("REFUND_EXCEEDS_ELIGIBLE", f"Requested refund {req_amt} exceeds policy eligible {computed_amt}")
+        if cn.state_code != "committed" or item.booking_id != paid_for.id:
+            raise conflict("INVALID_STATE", "The cancellation is not committed or belongs to another booking")
+    elif not is_staff(ctx):
+        raise unprocessable("CANCELLATION_REQUIRED", "cancel_id is required to request a refund")
     else:
         req_amt = Decimal(str(payload["amount"])).quantize(Decimal("0.01"))
 
@@ -514,6 +471,9 @@ async def request_refund(
     )
     db.add(rf)
     await db.flush()
+    await record_audit_event(
+        db, ctx.tenant_id, ctx.actor_ref, "REFUND_REQUESTED", f"refund:{rf.id}", None, {"amount": str(req_amt)}
+    )
     res = serialize_model(rf)
     await save_idempotency(db, ctx.tenant_id, ctx.actor_ref, "refunds_request", op_key, payload, 200, res)
     await db.commit()
@@ -528,6 +488,9 @@ async def approve_refund(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """API-CHG-022 (FR-004, AC-004, SEC-05, SEC-07): Require MFA + Separation of Duties (approver != requester)."""
+    # FR-004: approving needs the approve right itself; holding manage on the module is not enough
+    if not has_flag(ctx, "CHG", "approve"):
+        raise forbidden("PERMISSION_DENIED", "Your role cannot approve refunds")
     rf = (
         await db.execute(select(Refund).where(Refund.id == id, Refund.tenant_id == ctx.tenant_id).with_for_update())
     ).scalar_one_or_none()
@@ -562,12 +525,37 @@ async def approve_refund(
     return serialize_model(rf)
 
 
+async def _refund_drawer(
+    db: AsyncSession, ctx: PrincipalContext, rf: Refund, intent: PaymentIntent, shift_id: Any
+) -> Shift:
+    """The drawer that pays a cash refund: the one named, else the caller's own, else the one that took the sale."""
+    open_in_currency = select(Shift).where(
+        Shift.tenant_id == ctx.tenant_id, Shift.status == "open", Shift.currency == rf.currency
+    )
+    candidates = (
+        [open_in_currency.where(Shift.id == uuid.UUID(str(shift_id)))]
+        if shift_id
+        else [
+            open_in_currency.where(Shift.cashier_id == (ctx.staff.id if ctx.staff else None)),
+            open_in_currency.join(CounterSale, CounterSale.shift_id == Shift.id).where(
+                CounterSale.booking_id == intent.booking_id
+            ),
+        ]
+    )
+    for stmt in candidates:
+        shift = (await db.execute(stmt.with_for_update())).scalars().first()
+        if shift:
+            verify_station_scope(ctx, shift.station_id)
+            return shift
+    raise conflict("OPEN_SHIFT_REQUIRED", f"A cash refund is paid from a drawer; open a {rf.currency} cash shift first")
+
+
 @router.post("/refunds/{id}/submit")
 async def submit_refund(
     id: uuid.UUID,
     payload: dict[str, Any] = Body(default={}),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
-    ctx: PrincipalContext = Depends(require_permission("chg.refunds:M")),
+    ctx: PrincipalContext = Depends(require_permission("chg.refunds:M", require_mfa=True)),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """API-CHG-023 (Appendix F EX-02): Submit approved refund to PSP/cash and post balanced journal DR 230 / CR 100."""
@@ -582,13 +570,52 @@ async def submit_refund(
     if not rf:
         raise not_found("REFUND_NOT_FOUND", "Refund not found")
     assert_row_version(rf, payload.get("row_version"))
+    if rf.status == "submitted":
+        # The provider has confirmed a refund that was submitted earlier
+        evidence = str(payload.get("provider_ref") or "").strip()
+        if not evidence:
+            raise unprocessable("EVIDENCE_REQUIRED", "The provider's refund reference is required to mark it paid")
+        rf.provider_ref = evidence
+        transition_doc_status(rf, "paid")
+        await record_audit_event(db, ctx.tenant_id, ctx.actor_ref, "REFUND_PAID", f"refund:{rf.id}", evidence)
+        res = serialize_model(rf)
+        await save_idempotency(db, ctx.tenant_id, ctx.actor_ref, f"refund_submit:{id}", op_key, payload, 200, res)
+        await db.commit()
+        return res
     if rf.status != "approved":
         raise conflict("INVALID_STATE", "Refund must be approved before submission")
 
     transition_doc_status(rf, "submitted")
-    rf.provider_ref = f"PSP-RFD-{rf.doc_number}"
-    if payload.get("mark_paid", True):
+    intent = (
+        await db.execute(
+            select(PaymentIntent)
+            .join(Settlement, Settlement.intent_id == PaymentIntent.id)
+            .where(Settlement.id == rf.settlement_id)
+        )
+    ).scalar_one()
+    if intent.tender_code == "CASH":
+        # FR-114 / AC-116: cash leaves a named open drawer, so it lowers that shift's expected cash
+        shift = await _refund_drawer(db, ctx, rf, intent, payload.get("shift_id"))
+        db.add(
+            CashMovement(
+                tenant_id=ctx.tenant_id,
+                created_by=ctx.actor_ref,
+                shift_id=shift.id,
+                booking_id=intent.booking_id,
+                amount=rf.amount,
+                movement_type="PAYOUT",
+            )
+        )
+        rf.provider_ref = f"CASH-{shift.doc_number}"
         transition_doc_status(rf, "paid")
+    else:
+        rf.provider_ref = f"PSP-RFD-{rf.doc_number}"
+        # With a live gateway the refund stays "submitted" until the provider's reference is recorded
+        if not settings.PSP_GATEWAY_URL.strip():
+            transition_doc_status(rf, "paid")
+    await record_audit_event(
+        db, ctx.tenant_id, ctx.actor_ref, "REFUND_SUBMITTED", f"refund:{rf.id}", rf.provider_ref
+    )
 
     # Appendix F EX-02: DR 230 Passenger advances / CR 100 Cash or PSP clearing
     await post_balanced_journal(
@@ -610,6 +637,12 @@ async def submit_refund(
 
 
 # --- M12: Boarding and Manifests ---
+def _assert_device_holder(ctx: PrincipalContext, dev: DeviceAssignment) -> None:
+    """FR-097: a scanner is used by the crew member it was assigned to; supervisors may take one over."""
+    if ctx.role_code == "CREW" and (not ctx.staff or dev.staff_id != ctx.staff.id):
+        raise forbidden("DEVICE_NOT_ASSIGNED", "This scanner is assigned to another crew member")
+
+
 @router.post("/manifests/generate")
 async def generate_stop_manifest(
     request: Request,
@@ -639,14 +672,20 @@ async def generate_stop_manifest(
                 await db.execute(
                     select(DeviceAssignment).where(
                         DeviceAssignment.tenant_id == ctx.tenant_id,
-                        DeviceAssignment.staff_id == ctx.staff.id if ctx.staff else None,
+                        DeviceAssignment.staff_id == ctx.staff.id,
+                        DeviceAssignment.trip_id == trip_id,
+                        DeviceAssignment.revoked.is_(False),
                     )
+                    .order_by(DeviceAssignment.expires_at.desc())
                 )
             ).scalars().first()
+            if dev is None:
+                raise forbidden("WRONG_TRIP_SCOPE", "You have no active device assigned to this departure")
         if not dev or dev.revoked or (ensure_utc(dev.expires_at) or eff_now) <= eff_now:
             raise forbidden("DEVICE_REVOKED_OR_EXPIRED", "Scanner device access is revoked or expired")
         if dev.trip_id != trip_id:
             raise forbidden("WRONG_TRIP_SCOPE", "Device is restricted to its assigned departure")
+        _assert_device_holder(ctx, dev)
 
     call = (
         await db.execute(select(StopCall).where(StopCall.id == call_id, StopCall.tenant_id == ctx.tenant_id))
@@ -748,6 +787,11 @@ async def board_ticket_scan(
         raise forbidden("DEVICE_REVOKED_OR_EXPIRED", "Scanner device is revoked or shift expired")
     if dev.trip_id != trip_id:
         raise forbidden("DEVICE_TRIP_MISMATCH", "Scanner device is not assigned to this departure")
+    _assert_device_holder(ctx, dev)
+    trip_status = (await db.execute(select(Trip.status).where(Trip.id == trip_id))).scalar_one()
+    # "departed" means it left the first stop: travelers still board at the later ones
+    if trip_status not in ("published", "boarding", "departed"):
+        raise conflict("TRIP_NOT_BOARDING", f"This departure is {trip_status} and cannot board travelers")
 
     # Resolve ticket via opaque credential OR ticket_id
     opaque_token = payload.get("opaque_credential") or payload.get("token")
@@ -929,7 +973,12 @@ async def reconcile_offline_manifest(
         ).scalar_one_or_none()
         if not tkt:
             continue
-        if tkt.status == "issued":
+        item = (await db.execute(select(BookingItem).where(BookingItem.id == tkt.item_id))).scalar_one()
+        if item.trip_id != mf.trip_id or item.from_call_id != mf.call_id:
+            # FR-100: the paper entry names a traveler of another trip or stop, so it boards nobody
+            exception_count += 1
+            ev_code = "OUTAGE_SCOPE_EXCEPTION"
+        elif tkt.status == "issued":
             transition_doc_status(tkt, "boarded")
             boarded_count += 1
             ev_code = "OUTAGE_MANUAL_ADMIT"
@@ -946,6 +995,10 @@ async def reconcile_offline_manifest(
                 reason_code=reason,
             )
         )
+    await record_audit_event(
+        db, ctx.tenant_id, ctx.actor_ref, "OUTAGE_RECONCILED", f"manifest:{mf.id}", None,
+        {"boarded": boarded_count, "review_exceptions": exception_count},
+    )
     await db.commit()
     return {"manifest_id": str(mf.id), "boarded": boarded_count, "review_exceptions": exception_count}
 
@@ -977,9 +1030,9 @@ async def announce_incident(
             base_dep = ensure_utc(tc.departure_at)
             if base_dep:
                 tc.revised_departure = base_dep + timedelta(minutes=delay_mins)
+    cases: list[Reaccommodation] = []
     if inc.incident_type.upper() == "CANCELLATION" and tr.status == "published":
-        transition_doc_status(tr, "cancelled")
-        tr.sales_paused = True
+        _, cases = await cancel_departure(db, ctx.tenant_id, ctx.actor_ref, tr, utc_now(), inc.note, inc)
 
     if payload.get("resolve"):
         transition_doc_status(inc, "resolved")
@@ -993,6 +1046,7 @@ async def announce_incident(
     return {
         **serialize_model(inc),
         "trip_calls": [serialize_model(tc) for tc in tcs],
+        "reaccommodations": [serialize_model(c) for c in cases],
     }
 
 
@@ -1017,6 +1071,34 @@ async def apply_vehicle_swap(
     new_veh = (await db.execute(select(Vehicle).where(Vehicle.id == sw.new_vehicle_id))).scalar_one_or_none()
     if not new_veh or not new_veh.available:
         raise conflict("VEHICLE_UNAVAILABLE", "Replacement vehicle is unavailable")
+    if tr.status != "published":
+        raise conflict("INVALID_STATE", f"A {tr.status} departure cannot change vehicle")
+    busy = (
+        await db.execute(
+            select(Trip.service_code).where(
+                Trip.tenant_id == ctx.tenant_id,
+                Trip.vehicle_id == new_veh.id,
+                Trip.id != tr.id,
+                Trip.status.in_(["published", "boarding", "departed"]),
+                Trip.scheduled_start < tr.scheduled_end,
+                Trip.scheduled_end > tr.scheduled_start,
+            )
+        )
+    ).scalars().first()
+    if busy:
+        raise conflict("VEHICLE_CONFLICT", f"Vehicle {new_veh.fleet_no} already runs overlapping service {busy} (FR-030)")
+
+    boarded = (
+        await db.execute(
+            select(Ticket.id)
+            .join(BookingItem, BookingItem.id == Ticket.item_id)
+            .where(BookingItem.trip_id == tr.id, BookingItem.item_state == "active", Ticket.status == "boarded")
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if boarded:
+        # Remapping would hand a traveler who is already on board a second usable ticket
+        raise conflict("BOARDING_STARTED", "Travelers have boarded this coach; record an incident instead of a swap")
 
     # Step 1: Freeze sales during swap reconciliation (FR-107)
     tr.sales_paused = True
@@ -1026,11 +1108,15 @@ async def apply_vehicle_swap(
     new_seats = (
         await db.execute(select(Seat).where(Seat.layout_id == new_veh.layout_id, Seat.sellable.is_(True)))
     ).scalars().all()
+    if not new_seats or new_veh.capacity < len(new_seats):
+        raise conflict("CAPACITY_MISMATCH", "Replacement vehicle capacity does not match its seating layout (FR-021)")
     new_by_label = {s.seat_label: s for s in new_seats}
 
     sold_items = (
         await db.execute(
-            select(BookingItem).where(BookingItem.trip_id == tr.id, BookingItem.item_state == "active")
+            select(BookingItem)
+            .join(Booking, Booking.id == BookingItem.booking_id)
+            .where(BookingItem.trip_id == tr.id, BookingItem.item_state == "active", Booking.status == "confirmed")
         )
     ).scalars().all()
 
@@ -1042,58 +1128,52 @@ async def apply_vehicle_swap(
         old_acc = set(old_seat.accessibility_features if isinstance(old_seat.accessibility_features, list) else [])
         new_acc = set(cand.accessibility_features if (cand and isinstance(cand.accessibility_features, list)) else [])
         # FR-106 / AC-106: Revalidate seat label, class, AND accessibility attributes!
-        if not cand or not old_acc.issubset(new_acc):
+        if not cand or cand.seat_class != old_seat.seat_class or not old_acc.issubset(new_acc):
             unmatched_items.append(it)
         else:
             matched_pairs.append((it, cand))
 
     if unmatched_items:
         # Open incident & reaccommodation cases for manual review; block silent remapping! (WF-09, AC-106)
-        inc_doc = await next_document_number(db, ctx.tenant_id, "INC", eff_now.year)
-        inc = Incident(
-            tenant_id=ctx.tenant_id,
-            created_by=ctx.actor_ref,
-            doc_number=inc_doc,
-            status="open",
-            trip_id=tr.id,
-            incident_type="VEHICLE_SWAP",
-            opened_at=eff_now,
-            note=f"Swap {sw.doc_number} requires manual resolution for {len(unmatched_items)} traveler(s)",
+        inc = (
+            await db.execute(
+                select(Incident).where(
+                    Incident.trip_id == tr.id, Incident.incident_type == "VEHICLE_SWAP", Incident.status == "open"
+                )
+            )
+        ).scalars().first()
+        if inc is None:
+            inc = Incident(
+                tenant_id=ctx.tenant_id,
+                created_by=ctx.actor_ref,
+                doc_number=await next_document_number(db, ctx.tenant_id, "INC", eff_now.year),
+                status="open",
+                trip_id=tr.id,
+                incident_type="VEHICLE_SWAP",
+                opened_at=eff_now,
+                note=f"Swap {sw.doc_number} requires manual resolution for {len(unmatched_items)} traveler(s)",
+            )
+            db.add(inc)
+            await db.flush()
+        cases = await open_reaccommodation_cases(db, ctx.tenant_id, ctx.actor_ref, unmatched_items, inc)
+        await record_audit_event(
+            db, ctx.tenant_id, ctx.actor_ref, "SWAP_FROZEN", f"swap:{sw.id}", inc.note
         )
-        db.add(inc)
-        await db.flush()
-        created_cases = []
-        for uit in unmatched_items:
-            existing_rc = (
-                await db.execute(
-                    select(Reaccommodation).where(
-                        Reaccommodation.item_id == uit.id,
-                        Reaccommodation.outcome_code == "PENDING_REVIEW",
-                    )
-                )
-            ).scalar_one_or_none()
-            if not existing_rc:
-                existing_rc = Reaccommodation(
-                    tenant_id=ctx.tenant_id,
-                    created_by=ctx.actor_ref,
-                    item_id=uit.id,
-                    incident_id=inc.id,
-                    outcome_code="PENDING_REVIEW",
-                )
-                db.add(existing_rc)
-                await db.flush()
-            created_cases.append(serialize_model(existing_rc))
-
-        if not payload.get("force_after_reaccommodation"):
-            await db.commit()
-            return {
-                **serialize_model(sw),
-                "sales_paused": True,
-                "unmatched_count": len(unmatched_items),
-                "reaccommodations": created_cases,
-            }
+        # Resolved travelers leave the trip or cancel, so applying again once no case is open commits the swap
+        await db.commit()
+        return {
+            **serialize_model(sw),
+            "sales_paused": True,
+            "unmatched_count": len(unmatched_items),
+            "reaccommodations": [serialize_model(c) for c in cases],
+        }
 
     # All sold entitlements are compatible -> remap seats, rebuild free inventory, reissue tickets & resume selling
+    # Unpaid holds were made on the old seat plan; release them rather than sell a seat that may not exist
+    for hold in (
+        await db.execute(select(Hold).where(Hold.trip_id == tr.id, Hold.status == "active").with_for_update())
+    ).scalars().all():
+        await release_or_expire_hold(db, ctx.tenant_id, ctx.actor_ref, hold, "released", eff_now)
     tr.vehicle_id = new_veh.id
     tr.layout_id = new_veh.layout_id
 
@@ -1169,6 +1249,20 @@ async def apply_vehicle_swap(
                 {"old_seat_id": str(old_seat_id), "new_seat_id": str(new_seat.id)},
             )
 
+    # Seats of the replaced layout are no longer part of this departure
+    await db.flush()
+    await db.execute(
+        delete(LegInventory).where(
+            LegInventory.trip_id == tr.id,
+            LegInventory.seat_id.not_in([s.id for s in new_seats]),
+            LegInventory.booking_item_id.is_(None),
+        )
+    )
+    await record_audit_event(
+        db, ctx.tenant_id, ctx.actor_ref, "SWAP_COMMITTED", f"swap:{sw.id}", None,
+        {"old_vehicle_id": str(sw.old_vehicle_id), "new_vehicle_id": str(new_veh.id)},
+    )
+
     transition_doc_status(sw, "committed")
     tr.sales_paused = False
     await db.commit()
@@ -1196,19 +1290,35 @@ async def accept_or_decline_reaccommodation(
         raise not_found("REACCOMMODATION_NOT_FOUND", "Reaccommodation case not found")
     assert_row_version(rc, payload.get("row_version"))
 
+    if rc.outcome_code != "PENDING_REVIEW":
+        raise conflict("INVALID_STATE", f"This case is already closed as {rc.outcome_code}")
     decision = str(payload.get("decision") or "accept").lower()
+    if decision not in ("accept", "decline"):
+        raise unprocessable("INVALID_DECISION", "decision must be accept or decline")
     item = (await db.execute(select(BookingItem).where(BookingItem.id == rc.item_id).with_for_update())).scalar_one()
-    bkg = (await db.execute(select(Booking).where(Booking.id == item.booking_id))).scalar_one()
 
     if decision == "decline":
-        # FR-109 / AC-109: Retain auditable decline and 0-penalty full eligible refund path
+        # FR-109 / AC-109: the seat is given up without penalty and the cancellation backs the refund request
+        cn = Cancellation(
+            tenant_id=ctx.tenant_id,
+            created_by=ctx.actor_ref,
+            item_id=item.id,
+            policy_id=item.policy_id,
+            reason_code="OPERATOR_DISRUPTION",
+            requested_at=eff_now,
+            penalty=Decimal("0.0000"),
+            state_code="preview",
+        )
+        db.add(cn)
+        await db.flush()
+        await cancel_item(db, ctx.tenant_id, ctx.actor_ref, item, cn, Decimal("0.0000"), eff_now, operator_caused=True)
         rc.outcome_code = "DECLINED_REFUND_ELIGIBLE"
         rc.row_version += 1
         await record_audit_event(
             db, ctx.tenant_id, ctx.actor_ref, "REACCOMMODATION_DECLINED", f"reaccommodation:{rc.id}", "Customer declined alternative; refund eligible"
         )
         await db.commit()
-        return {**serialize_model(rc), "refund_eligible": True, "eligible_refund_amount": str(item.fare.quantize(Decimal("0.01")))}
+        return {**serialize_model(rc), "refund_eligible": True, "cancellation_id": str(cn.id), "eligible_refund_amount": str(item.fare.quantize(Decimal("0.01")))}
 
     # FR-108 / AC-108: Replacement cannot confirm until its seat hold is secured!
     hold_id_raw = payload.get("new_hold_id")
@@ -1222,42 +1332,17 @@ async def accept_or_decline_reaccommodation(
     if not new_hold or new_hold.status != "active" or (ensure_utc(new_hold.expires_at) or eff_now) <= eff_now:
         raise conflict("HOLD_NOT_SECURED", "Replacement seat hold is not active")
 
-    hi = (await db.execute(select(HoldItem).where(HoldItem.hold_id == new_hold.id))).scalars().first()
-    if not hi:
-        raise conflict("EMPTY_HOLD", "Replacement hold has no seat items")
-
-    old_cells = (
-        await db.execute(
-            select(LegInventory).where(LegInventory.trip_id == item.trip_id, LegInventory.booking_item_id == item.id).with_for_update()
-        )
-    ).scalars().all()
-    for oc in old_cells:
-        oc.state_code = "free"
-        oc.booking_item_id = None
-
-    new_cells = (
-        await db.execute(
-            select(LegInventory).where(LegInventory.trip_id == new_hold.trip_id, LegInventory.hold_id == new_hold.id).with_for_update()
-        )
-    ).scalars().all()
-    transition_doc_status(new_hold, "consumed")
-    item.trip_id = new_hold.trip_id
-    item.seat_id = hi.seat_id
-    item.from_call_id = hi.from_call_id
-    item.to_call_id = hi.to_call_id
-    for nc in new_cells:
-        nc.state_code = "sold"
-        nc.hold_id = None
-        nc.booking_item_id = item.id
-
-    tkts = (await db.execute(select(Ticket).where(Ticket.item_id == item.id))).scalars().all()
-    max_r = max((t.revision for t in tkts), default=1)
-    await issue_ticket_for_item(db, ctx.tenant_id, ctx.actor_ref, bkg, item, revision=max_r + 1, now=eff_now)
+    # The operator absorbs any fare difference: the traveler did not ask for this change
+    await move_item_to_hold(db, ctx.tenant_id, ctx.actor_ref, item, new_hold, eff_now, "REACCOMMODATION")
 
     rc.alternate_trip_id = new_hold.trip_id
     rc.replacement_item_id = item.id
     rc.outcome_code = "ACCEPTED_CONFIRMED"
     rc.row_version += 1
+    await record_audit_event(
+        db, ctx.tenant_id, ctx.actor_ref, "REACCOMMODATION_ACCEPTED", f"reaccommodation:{rc.id}", None,
+        {"item_id": str(item.id), "trip_id": str(new_hold.trip_id)},
+    )
     await db.commit()
     return serialize_model(rc)
 
@@ -1279,12 +1364,15 @@ async def dispatch_disruption_notice(
 
     active_items = (
         await db.execute(
-            select(BookingItem).where(BookingItem.trip_id == inc.trip_id, BookingItem.item_state == "active")
+            select(BookingItem)
+            .join(Booking, Booking.id == BookingItem.booking_id)
+            .where(BookingItem.trip_id == inc.trip_id, BookingItem.item_state == "active", Booking.status == "confirmed")
         )
     ).scalars().all()
     booking_ids = sorted({it.booking_id for it in active_items}, key=str)
 
     queued = 0
+    failed = 0
     suppressed_dups = 0
     for bid in booking_ids:
         op_key = f"notice:{nt.id}:rev{nt.revision}:bkg:{bid}"
@@ -1296,26 +1384,34 @@ async def dispatch_disruption_notice(
         if exists:
             suppressed_dups += 1
             continue
-        ct = (await db.execute(select(Contact).where(Contact.booking_id == bid))).scalars().first()
-        db.add(
-            Message(
-                tenant_id=ctx.tenant_id,
-                created_by=ctx.actor_ref,
-                booking_id=bid,
-                purpose_code="DISRUPTION_NOTICE",
-                channel=ct.channel if ct else "email",
-                operation_key=op_key,
-                delivery_state="sent",
-                recipient=ct.contact_value if ct else None,
-                locale=nt.locale,
-                body_preview=nt.message_text[:240],
-            )
+        recipient, channel = await booking_contact(db, bid)
+        msg = Message(
+            tenant_id=ctx.tenant_id,
+            created_by=ctx.actor_ref,
+            booking_id=bid,
+            purpose_code="DISRUPTION_NOTICE",
+            channel=channel,
+            operation_key=op_key,
+            delivery_state="queued",
+            recipient=recipient,
+            locale=nt.locale,
+            body_preview=nt.message_text[:240],
         )
-        queued += 1
+        db.add(msg)
+        await db.flush()
+        if await dispatch_message(db, msg) in DISPATCHED_STATES:
+            queued += 1
+        else:
+            failed += 1
 
+    await record_audit_event(
+        db, ctx.tenant_id, ctx.actor_ref, "NOTICE_DISPATCHED", f"notice:{nt.id}", None,
+        {"dispatched": queued, "failed": failed},
+    )
     await db.commit()
     return {
         **serialize_model(nt),
         "dispatched_count": queued,
+        "failed_count": failed,
         "suppressed_duplicates": suppressed_dups,
     }

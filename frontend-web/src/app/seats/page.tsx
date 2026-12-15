@@ -172,7 +172,7 @@ function ChooseSeatsContent() {
                       if (isSel) btnCls = "border-primary bg-primary text-primary-fg shadow-md";
                       else if (cell.state === "sold") btnCls = "border-danger/25 bg-danger-soft text-danger opacity-60 cursor-not-allowed";
                       else if (cell.state === "held") btnCls = "border-warning/30 bg-warning-soft text-warning opacity-70 cursor-not-allowed";
-                      else if (cell.state === "blocked") btnCls = "border-border bg-muted text-muted-fg opacity-50 cursor-not-allowed";
+                      else if (cell.state === "blocked" || !cell.selectable) btnCls = "border-border bg-muted text-muted-fg opacity-50 cursor-not-allowed";
 
                       return (
                         <button

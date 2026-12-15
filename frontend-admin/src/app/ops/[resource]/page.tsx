@@ -40,7 +40,7 @@ export default function OpsResourcePage() {
   const router = useRouter();
   const slug = String(params?.resource || "");
   const meta = OPS_BY_SLUG[slug];
-  const { tr, trStatus, can, activeStation } = useAuth();
+  const { tr, trStatus, can, activeStation, user } = useAuth();
 
   const [items, setItems] = useState<any[]>([]);
   const [total, setTotal] = useState(0);
@@ -330,7 +330,13 @@ export default function OpsResourcePage() {
         apiFetch("/device-assignments?page_size=50"),
         apiFetch("/stop-calls?page_size=100"),
       ]);
-      const devs = (devRes.items || []).filter((d: any) => !d.revoked);
+      // A crew member boards with their own scanner; the server rejects anyone else's (FR-097)
+      const devs = (devRes.items || []).filter(
+        (d: any) =>
+          !d.revoked &&
+          new Date(d.expires_at).getTime() > Date.now() &&
+          (user?.role_code !== "CREW" || d.staff_id === user?.id)
+      );
       const calls = scRes.items || [];
       setGateDevices(devs);
       setGateCalls(calls);

@@ -12,6 +12,7 @@ from urllib.parse import urlparse
 import httpx
 
 from app.core.config import settings
+from app.core.exceptions import ApiException
 
 
 def _parse_redis_url(url: str) -> tuple[str, int, str | None]:
@@ -140,6 +141,9 @@ async def deliver_outbound_message(
         except Exception as exc:
             return {"mode": "sms_fallback_outbox", "delivered": False, "error": str(exc)}
 
+    # Without a gateway nothing leaves the system. That is fine for a demo, but production must see a failure.
+    if settings.ENVIRONMENT == "production":
+        return {"mode": "not_configured", "delivered": False, "error": f"No {ch} gateway is configured"}
     return {"mode": "simulated_outbox", "delivered": True}
 
 
@@ -177,6 +181,8 @@ async def initiate_hosted_psp_session(
                     }
         except Exception:
             pass
+        # A configured gateway that does not answer is an outage; never fall back to the sandbox page
+        raise ApiException(502, "PSP_UNAVAILABLE", "The payment provider is not responding; try again shortly")
 
     return {
         "mode": "hosted_sandbox",

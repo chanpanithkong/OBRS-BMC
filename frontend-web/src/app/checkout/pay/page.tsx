@@ -91,21 +91,17 @@ export default function CheckoutPayPage() {
         }),
       });
 
-      // 3. Simulate Verified Hosted PSP Callback Settlement & Confirmation (FR-071)
-      const webhookRes = await apiFetch("/provider-events/ingest", {
+      // 3. A configured provider takes the payment on its own page and confirms it by signed callback (SEC-11, SEC-12)
+      if (pi.psp_mode !== "hosted_sandbox" && pi.hosted_checkout_url) {
+        window.location.assign(pi.hosted_checkout_url);
+        return;
+      }
+      const payment = await apiFetch(`/payment-intents/${pi.id}/sandbox-pay`, {
         method: "POST",
-        headers: {
-          "X-Webhook-Signature": "obrs-psp-webhook-hmac-secret-2026",
-        },
-        body: JSON.stringify({
-          provider_event_ref: `psp-evt-${pi.id}`,
-          provider_ref: pi.provider_ref,
-          amount: pi.amount,
-          currency: pi.currency,
-        }),
+        body: JSON.stringify({}),
       });
 
-      if (webhookRes.outcome === "late_capture_reconciliation") {
+      if (payment.outcome === "late_capture_reconciliation") {
         setErrorMsg(
           tr("Seat hold expired before payment completed. Your payment has been queued for priority refund or rebooking.")
         );

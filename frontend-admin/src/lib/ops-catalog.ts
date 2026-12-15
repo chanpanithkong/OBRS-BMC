@@ -230,7 +230,6 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
       { name: "route_code", label: "Route Code", type: "text", required: true, placeholder: "PP03" },
       { name: "display_name", label: "Route Description", type: "text", placeholder: "Phnom Penh → Kampot" },
       { name: "revision", label: "Revision", type: "number", required: true, placeholder: "1" },
-      { name: "active", label: "Published", type: "boolean" },
     ],
     actions: [
       { id: "publish", label: "Publish Route", method: "POST", pathTemplate: "/routes/{id}/publish", rowLevel: true, tone: "primary" },
@@ -1170,9 +1169,7 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     ],
     fields: [
       { name: "item_id", label: "Booking Item", type: "relation", required: true, relationEndpoint: "/booking-items", relationLabelKey: "fare", relationSecondaryKey: "id" },
-      { name: "policy_id", label: "Policy", type: "relation", required: true, relationEndpoint: "/policies", relationLabelKey: "version", relationSecondaryKey: "penalty" },
       { name: "reason_code", label: "Reason Code", type: "text", required: true, placeholder: "CUSTOMER_REQUEST" },
-      { name: "penalty", label: "Penalty", type: "number", required: true, placeholder: "2.00" },
     ],
     actions: [
       { id: "cancel", label: "Commit Cancel", method: "POST", pathTemplate: "/cancellations/{id}/cancel", rowLevel: true, tone: "danger", promptReason: true },
@@ -1198,7 +1195,6 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     fields: [
       { name: "old_item_id", label: "Original Booking Item", type: "relation", required: true, relationEndpoint: "/booking-items", relationLabelKey: "id", relationSecondaryKey: "fare" },
       { name: "new_hold_id", label: "Replacement Hold", type: "relation", required: true, relationEndpoint: "/holds", relationLabelKey: "doc_number", relationSecondaryKey: "status" },
-      { name: "fare_delta", label: "Fare Delta", type: "number", required: true, placeholder: "0.00" },
       { name: "operation_key", label: "Operation Key", type: "text", required: true, placeholder: "exch-op-01" },
     ],
     actions: [
@@ -1226,6 +1222,7 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     actions: [
       { id: "approve", label: "Approve (2FA)", method: "POST", pathTemplate: "/refunds/{id}/approve", rowLevel: true, tone: "primary" },
       { id: "submit", label: "Submit Payout", method: "POST", pathTemplate: "/refunds/{id}/submit", rowLevel: true, tone: "secondary" },
+      { id: "confirm-paid", label: "Confirm Provider Paid", method: "POST", pathTemplate: "/refunds/{id}/submit", rowLevel: true, tone: "secondary", promptField: { name: "provider_ref", label: "Provider Refund Reference", placeholder: "PSP-RFD-2026-001" } },
     ],
   },
 
@@ -1321,7 +1318,6 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
           { value: "MANUAL_ADMIT", label: "MANUAL_ADMIT — Supervised Admission" },
         ],
       },
-      { name: "actor_id", label: "Recording Staff", type: "relation", required: true, relationEndpoint: "/staff", relationLabelKey: "email", relationSecondaryKey: "role_code" },
       { name: "reason_code", label: "Reason", type: "text", required: true, placeholder: "Gate closed — passenger absent" },
     ],
     actions: [
@@ -1411,7 +1407,6 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     fields: [
       { name: "item_id", label: "Booking Item", type: "relation", required: true, relationEndpoint: "/booking-items", relationLabelKey: "id", relationSecondaryKey: "fare" },
       { name: "incident_id", label: "Incident", type: "relation", required: true, relationEndpoint: "/incidents", relationLabelKey: "doc_number", relationSecondaryKey: "note" },
-      { name: "outcome_code", label: "Outcome Code", type: "text", required: true, placeholder: "PENDING_REVIEW" },
     ],
   },
   {
@@ -1657,11 +1652,22 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     ],
     fields: [
       {
+        name: "import_kind",
+        label: "Import Type",
+        type: "select",
+        required: true,
+        options: [
+          { value: "routes", label: "Routes" },
+          { value: "fleet", label: "Fleet" },
+          { value: "timetable", label: "Timetable" },
+        ],
+      },
+      {
         name: "source_rows",
         label: "Source Rows JSON",
         type: "json",
         required: true,
-        placeholder: '[{"route_code":"PP09","revision":1,"stops":["PP","SR"]}]',
+        placeholder: '[{"route_code":"PP09","revision":1,"stops":["PP","SR"],"distances_km":[315]}]',
       },
     ],
     actions: [

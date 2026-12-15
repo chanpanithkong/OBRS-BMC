@@ -62,9 +62,23 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
 
+_DEV_SECRET_FIELDS = ("JWT_SECRET_KEY", "TICKET_SIGNING_SECRET", "WEBHOOK_KEY")
+
+
+def assert_production_secrets(cfg: Settings) -> None:
+    """Refuse to start in production with the development secrets that are published in this repository."""
+    if cfg.ENVIRONMENT != "production":
+        return
+    unchanged = [f for f in _DEV_SECRET_FIELDS if getattr(cfg, f) == Settings.model_fields[f].default]
+    if unchanged:
+        raise RuntimeError(f"Set production values for: {', '.join(unchanged)}")
+
+
 @lru_cache
 def get_settings() -> Settings:
-    return Settings()
+    cfg = Settings()
+    assert_production_secrets(cfg)
+    return cfg
 
 
 settings = get_settings()

@@ -36,7 +36,6 @@ export default function CheckoutQuotePage() {
       setLoading(true);
       setErrorMsg("");
       try {
-        const seatClass = cart.seats?.[0]?.seat_class || "STANDARD";
         const res = await apiFetch("/quotes/price", {
           method: "POST",
           skipAuth: !authenticated,
@@ -45,7 +44,7 @@ export default function CheckoutQuotePage() {
             from_call_id: cart.from_call_id,
             to_call_id: cart.to_call_id,
             traveler_count: cart.seats.length,
-            seat_class: seatClass,
+            seat_classes: cart.seats.map((s: any) => s.seat_class || "STANDARD"),
             currency: "USD",
             promo_code: (promoOverride ?? promoCode).trim() || undefined,
           }),
@@ -234,12 +233,20 @@ export default function CheckoutQuotePage() {
           {quote ? (
             <div className="space-y-4">
               <div className="space-y-2.5 text-sm">
-                <div className="flex justify-between">
-                  <span className="khmer-safe text-muted-fg">
-                    {tr("Base Fare")} ({fb.traveler_count} × {formatMoney(fb.unit_fare, quote.currency)})
-                  </span>
-                  <span className="font-semibold tabular-nums">{formatMoney(fb.gross_fare, quote.currency)}</span>
-                </div>
+                {/* One line per seat class, because a group may mix VIP and standard seats */}
+                {Object.entries((fb.fare_by_class || {}) as Record<string, string>).map(([seatClass, fare]) => {
+                  const count = (fb.seat_classes || []).filter((c: string) => c === seatClass).length;
+                  return (
+                    <div key={seatClass} className="flex justify-between">
+                      <span className="khmer-safe text-muted-fg">
+                        {tr("Base Fare")} · {seatClass} ({count} × {formatMoney(fare, quote.currency)})
+                      </span>
+                      <span className="font-semibold tabular-nums">
+                        {formatMoney(count * Number(fare), quote.currency)}
+                      </span>
+                    </div>
+                  );
+                })}
                 {Number(fb.discount_total || 0) > 0 && (
                   <div className="flex justify-between text-success">
                     <span className="khmer-safe">

@@ -1348,5 +1348,11 @@
   "passenger@pp01.obrs.kh": "passenger@pp01.obrs.kh",
   "view": "មើល",
   "សុខ ដារ៉ា / Sok Dara": "សុខ ដារ៉ា / Sok Dara",
-  "សុខ តារា / Sok Dara": "សុខ តារា / Sok Dara"
+  "សុខ តារា / Sok Dara": "សុខ តារា / Sok Dara",
+  "Enter your current authenticator code to turn off 2FA. To use a new device, turn it off and set it up again.": "បញ្ចូលលេខកូដបច្ចុប្បន្នពីកម្មវិធីផ្ទៀងផ្ទាត់ ដើម្បីបិទ 2FA។ ដើម្បីប្រើឧបករណ៍ថ្មី សូមបិទវា រួចរៀបចំឡើងវិញ។",
+  "Confirm Provider Paid": "បញ្ជាក់ថាអ្នកផ្តល់សេវាបានបង់",
+  "Provider Refund Reference": "លេខយោងសំណងរបស់អ្នកផ្តល់សេវា",
+  "Import Type": "ប្រភេទនាំចូល",
+  "Fleet": "យានយន្ត",
+  "Timetable": "កាលវិភាគ"
 }

@@ -115,7 +115,8 @@ export default function MyAccountPage() {
 
   const disableTotp = async () => {
     try {
-      await apiFetch("/auth/2fa/disable", { method: "POST", body: JSON.stringify({}) });
+      await apiFetch("/auth/2fa/disable", { method: "POST", body: JSON.stringify({ code: totpCode.trim() }) });
+      setTotpCode("");
       await refreshProfile();
       setNotice({ tone: "success", text: tr("Two-factor authentication disabled") });
     } catch (err: any) {
@@ -279,17 +280,36 @@ export default function MyAccountPage() {
             >
               <div className="space-y-4">
                 {!totpSecret ? (
-                  <div className="flex flex-wrap gap-2.5">
+                  user?.totp_enabled ? (
+                    <div className="space-y-2.5">
+                      <p className="khmer-safe text-xs text-muted-fg">
+                        {tr("Enter your current authenticator code to turn off 2FA. To use a new device, turn it off and set it up again.")}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <Input
+                          value={totpCode}
+                          onChange={(e) => setTotpCode(e.target.value)}
+                          placeholder="Enter 6-digit code"
+                          maxLength={6}
+                          inputMode="numeric"
+                          className="max-w-[180px]"
+                        />
+                        <Button
+                          variant="danger"
+                          size="sm"
+                          disabled={totpCode.trim().length !== 6}
+                          onClick={disableTotp}
+                        >
+                          {tr("Disable 2FA")}
+                        </Button>
+                      </div>
+                    </div>
+                  ) : (
                     <Button variant="primary" size="sm" onClick={startTotpSetup}>
                       <Smartphone className="h-4 w-4" />
-                      {user?.totp_enabled ? tr("Reconfigure Authenticator") : tr("Set Up Authenticator 2FA")}
+                      {tr("Set Up Authenticator 2FA")}
                     </Button>
-                    {user?.totp_enabled && (
-                      <Button variant="danger" size="sm" onClick={disableTotp}>
-                        {tr("Disable 2FA")}
-                      </Button>
-                    )}
-                  </div>
+                  )
                 ) : (
                   <div className="space-y-4 rounded-xl border border-border bg-muted/20 p-4">
                     <div className="flex flex-col items-center gap-4 sm:flex-row">
