@@ -18,6 +18,7 @@ import {
   CreditCard,
   FileBarChart2,
   Globe,
+  Headphones,
   LayoutDashboard,
   LogOut,
   MapPin,
@@ -281,6 +282,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       ...(can("BRD", "view")
         ? [{ label: "Gate Boarding Desk", sub: "HID QR Scanner, Live Manifest Roster & Instant Boarding", href: "/boarding" }]
         : []),
+      ...(can("CUS", "view") || can("CHG", "view")
+        ? [{ label: "Customer Care Desk", sub: "PNR Lookup, E-Ticket Resend, Cancellations & Passenger Directory", href: "/care" }]
+        : []),
       { label: "Reports & Journal", sub: "Operational Reports & Trial Balance", href: "/reports" },
       { label: "Settings & RBAC Matrix", sub: "Operator Profile, Roles & Permissions", href: "/settings" },
       { label: "My Account", sub: "Profile, Security & Active Sessions", href: "/account" },
@@ -433,6 +437,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   active={cleanPath.startsWith("/boarding")}
                   icon={<QrCode className="h-4 w-4" />}
                   label={tr("Gate Boarding")}
+                  collapsed={sidebarCollapsed}
+                />
+              )}
+              {(can("CUS", "view") || can("CHG", "view")) && (
+                <NavItem
+                  href="/care"
+                  active={cleanPath.startsWith("/care")}
+                  icon={<Headphones className="h-4 w-4" />}
+                  label={tr("Customer Care")}
                   collapsed={sidebarCollapsed}
                 />
               )}
