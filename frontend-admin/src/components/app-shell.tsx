@@ -268,6 +268,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       ...(can("NET", "view") || can("FLT", "view") || can("SCH", "view")
         ? [{ label: "Service Planner Studio", sub: "Visual Routes, Coach Layouts, Calendars & Weekly Timetable", href: "/planner" }]
         : []),
+      ...(can("OPS", "view") || can("BRD", "view") || can("FIN", "view")
+        ? [{ label: "Station Supervisor Desk", sub: "Cash Tills, Variances, Coach Swaps, Refunds & Gate Manifests", href: "/supervisor" }]
+        : []),
       { label: "Reports & Journal", sub: "Operational Reports & Trial Balance", href: "/reports" },
       { label: "Settings & RBAC Matrix", sub: "Operator Profile, Roles & Permissions", href: "/settings" },
       { label: "My Account", sub: "Profile, Security & Active Sessions", href: "/account" },
@@ -384,6 +387,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   active={cleanPath.startsWith("/planner")}
                   icon={<Compass className="h-4 w-4" />}
                   label={tr("Planner Studio")}
+                  collapsed={sidebarCollapsed}
+                />
+              )}
+              {(can("OPS", "view") || can("BRD", "view") || can("FIN", "view")) && (
+                <NavItem
+                  href="/supervisor"
+                  active={cleanPath.startsWith("/supervisor")}
+                  icon={<ShieldCheck className="h-4 w-4" />}
+                  label={tr("Supervisor Desk")}
                   collapsed={sidebarCollapsed}
                 />
               )}
