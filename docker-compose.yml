@@ -84,7 +84,8 @@ services:
       minio:
         condition: service_started
     environment:
-      DATABASE_URL: postgresql+asyncpg://obrs:obrs_secret@postgres:5432/obrs
+      DATABASE_URL: postgresql+asyncpg://obrs_app:obrs_app_secret@postgres:5432/obrs
+      MIGRATION_DATABASE_URL: postgresql+asyncpg://obrs:obrs_secret@postgres:5432/obrs
       REDIS_URL: redis://redis:6379/0
       WORKER_MODE: disabled
       MINIO_ENDPOINT: http://minio:9000
@@ -117,7 +118,7 @@ services:
       backend:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgresql+asyncpg://obrs:obrs_secret@postgres:5432/obrs
+      DATABASE_URL: postgresql+asyncpg://obrs_app:obrs_app_secret@postgres:5432/obrs
       REDIS_URL: redis://redis:6379/0
       MINIO_ENDPOINT: http://minio:9000
       ENVIRONMENT: development

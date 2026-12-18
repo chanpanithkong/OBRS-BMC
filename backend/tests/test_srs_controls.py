@@ -46,12 +46,23 @@ async def _guest(client: httpx.AsyncClient, contact: str) -> dict:
 
 
 async def _departure(client: httpx.AsyncClient, code: str = "T01") -> dict:
-    items = (
-        await client.get(f"{API}/trips/search?origin=PP&destination=SR&date={_tomorrow()}&travelers=1")
-    ).json()["items"]
-    trip = next(m for m in items if m["service_code"] == code)
-    av = (await client.get(f"{API}/trips/{trip['trip_id']}/availability")).json()
-    return {"trip_id": trip["trip_id"], "from": av["from_call_id"], "to": av["to_call_id"], "seats": av["seat_list"]}
+    base_day = (datetime.now(timezone.utc) + timedelta(hours=7)).date()
+    for delta_days in (1, 2, 0):
+        day_str = (base_day + timedelta(days=delta_days)).isoformat()
+        items = (
+            await client.get(f"{API}/trips/search?origin=PP&destination=SR&date={day_str}&travelers=1")
+        ).json()["items"]
+        if items:
+            trip = next((m for m in items if m["service_code"] == code), items[0])
+            av = (await client.get(f"{API}/trips/{trip['trip_id']}/availability")).json()
+            return {
+                "trip_id": trip["trip_id"],
+                "from": av["from_call_id"],
+                "to": av["to_call_id"],
+                "seats": av["seat_list"],
+                "service_date": day_str,
+            }
+    raise AssertionError("No published PP->SR departure available for test")
 
 
 def _free(dep: dict, seat_class: str, count: int = 1) -> list[dict]:
@@ -694,3 +705,171 @@ async def test_provider_callback_replay_is_counted_once(client: httpx.AsyncClien
     first, second = await psp_callback(client, event), await psp_callback(client, event)
     assert first.status_code == 200 and second.status_code == 200
     assert second.json()["deduplicated"] is True
+
+
+async def test_effective_dated_tax_rules_apply_by_service_date(client: httpx.AsyncClient):
+    """SRS Section 10: Effective-dated TaxRule history resolves tax_rate_pct by trip service_date."""
+    director = await login(client, "director@pp01.obrs.kh", with_mfa=True)
+    dep = await _departure(client)
+    tom = dep["service_date"]
+
+    # Baseline quote uses seeded 0% VAT-0 rule
+    q0 = await _quote(client, director, dep, ["STANDARD"])
+    assert q0.status_code == 200, q0.text
+    assert Decimal(q0.json()["fare_breakdown"]["tax_rate_pct"]) == Decimal("0.00")
+
+    # Create a 10% effective-dated VAT rule covering tomorrow
+    created = await client.post(
+        f"{API}/tax-rules",
+        json={
+            "tax_code": "VAT-10",
+            "display_name": "Cambodia Standard VAT 10%",
+            "rate_pct": "10.00",
+            "effective_from": tom,
+            "effective_to": tom,
+            "active": True,
+        },
+        headers=hdr(director),
+    )
+    assert created.status_code == 201, created.text
+    rule_id = created.json()["id"]
+
+    # Quote on tomorrow now applies 10% VAT ($12.00 net -> $1.20 tax + $2.00 fee = $15.20)
+    q1 = await _quote(client, director, dep, ["STANDARD"])
+    assert q1.status_code == 200, q1.text
+    fb1 = q1.json()["fare_breakdown"]
+    assert fb1["tax_code"] == "VAT-10"
+    assert Decimal(fb1["tax_rate_pct"]) == Decimal("10.00")
+    assert Decimal(fb1["tax_total"]) == Decimal("1.20")
+    assert Decimal(q1.json()["amount"]) == Decimal("15.20")
+
+    # Deactivate rule so subsequent tests stay on 0% baseline
+    upd = await client.put(f"{API}/tax-rules/{rule_id}", json={"active": False}, headers=hdr(director))
+    assert upd.status_code == 200 and upd.json()["active"] is False
+
+
+async def test_exchange_difference_paid_in_cash_at_counter(client: httpx.AsyncClient):
+    """FR-091: Counter staff settles a positive exchange fare_delta in cash against an open shift."""
+    guest = await _guest(client, "cash-ex@obrs.kh")
+    agent = await login(client, "agent@pp01.obrs.kh")
+    dep = await _departure(client)
+    std_seat = _free(dep, "STANDARD", 1)[0]
+    vip_seat = _free(dep, "VIP", 1)[0]
+
+    # Guest books and pays a STANDARD seat ($12) online
+    bkg = await _reserve(client, guest, dep, [std_seat], "cash-ex@obrs.kh")
+    await _pay(client, guest, bkg)
+    ret = (await client.post(f"{API}/bookings/retrieve", json={"pnr": bkg["pnr"]}, headers=hdr(guest))).json()
+    item_id = ret["items"][0]["id"]
+
+    # Guest holds a VIP replacement seat ($16 -> +$4.00 difference) and proposes the exchange
+    q_vip = (await _quote(client, guest, dep, ["VIP"])).json()
+    h_vip = (await _hold(client, guest, dep, q_vip, [vip_seat])).json()
+    ex_resp = await client.post(
+        f"{API}/exchanges",
+        json={"old_item_id": item_id, "new_hold_id": h_vip["id"], "operation_key": f"ex-cash-{item_id}"},
+        headers=hdr(guest),
+    )
+    assert ex_resp.status_code == 201, ex_resp.text
+    ex_id = ex_resp.json()["id"]
+
+    prev = (await client.get(f"{API}/exchanges/{ex_id}/preview", headers=hdr(guest))).json()
+    assert Decimal(prev["fare_delta"]) == Decimal("4.00")
+    assert prev["counter_cash_eligible"] is True
+
+    # Ensure agent has an open USD counter shift at PP (an earlier test may have closed the seeded shift)
+    shifts = (await client.get(f"{API}/shifts", headers=hdr(agent))).json()["items"]
+    if not any(s["status"] == "open" and s["currency"] == "USD" for s in shifts):
+        pp_station_id = agent["assigned_station_ids"][0]
+        opened = await client.post(
+            f"{API}/shifts/open",
+            json={"station_id": pp_station_id, "till_code": "TILL-PP-EX", "currency": "USD", "opening_float": "50.00"},
+            headers=hdr(agent),
+        )
+        assert opened.status_code in (200, 201), opened.text
+
+    # Counter agent settles the +$4.00 difference in cash against their open PP shift
+    settled = await client.post(f"{API}/exchanges/{ex_id}/settle-cash", json={}, headers=hdr(agent))
+    assert settled.status_code == 200, settled.text
+    assert settled.json()["status"] == "secured"
+    assert Decimal(settled.json()["settlement"]["amount"]) == Decimal("4.00")
+
+    # Guest commits the secured exchange
+    committed = await client.post(f"{API}/exchanges/{ex_id}/exchange", json={}, headers=hdr(guest))
+    assert committed.status_code == 200, committed.text
+    assert committed.json()["status"] == "committed"
+    assert committed.json()["new_ticket"]["snapshot"]["seat_label"] == vip_seat["seat_label"]
+
+
+async def test_exchange_to_cheaper_seat_opens_credit_refund(client: httpx.AsyncClient):
+    """FR-091: Exchanging from VIP ($16) to STANDARD ($12) opens a $4.00 Refund request."""
+    director = await login(client, "director@pp01.obrs.kh", with_mfa=True)
+    dep = await _departure(client)
+    vip_seat = _free(dep, "VIP", 1)[0]
+    std_seat = _free(dep, "STANDARD", 1)[0]
+
+    bkg = await _reserve(client, director, dep, [vip_seat], "downgrade@obrs.kh")
+    await _pay(client, director, bkg)
+    ret = (await client.post(f"{API}/bookings/retrieve", json={"pnr": bkg["pnr"]}, headers=hdr(director))).json()
+    item_id = ret["items"][0]["id"]
+
+    q_std = (await _quote(client, director, dep, ["STANDARD"])).json()
+    h_std = (await _hold(client, director, dep, q_std, [std_seat])).json()
+    ex = (
+        await client.post(
+            f"{API}/exchanges",
+            json={"old_item_id": item_id, "new_hold_id": h_std["id"], "operation_key": f"ex-down-{item_id}"},
+            headers=hdr(director),
+        )
+    ).json()
+
+    prev = (await client.get(f"{API}/exchanges/{ex['id']}/preview", headers=hdr(director))).json()
+    assert Decimal(prev["fare_delta"]) == Decimal("-4.00")
+    assert Decimal(prev["credit_due"]) == Decimal("4.00")
+
+    committed = await client.post(f"{API}/exchanges/{ex['id']}/exchange", json={}, headers=hdr(director))
+    assert committed.status_code == 200, committed.text
+    body = committed.json()
+    assert body["status"] == "committed"
+    assert body["credit_refund"] is not None
+    assert body["credit_refund"]["status"] == "requested"
+    assert Decimal(body["credit_refund"]["amount"]) == Decimal("4.00")
+
+
+async def test_live_gateway_adapters_dispatch_when_configured(monkeypatch):
+    """INT-01 / INT-02 / FR-083: Verify live SMTP, SMS webhook, and external PSP adapters execute when configured."""
+    from app.services import gateway_service
+
+    sent_emails: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(settings, "SMTP_HOST", "smtp.obrs.test")
+    monkeypatch.setattr(gateway_service, "_send_smtp_sync", lambda r, s, b: sent_emails.append((r, s, b)))
+    em = await gateway_service.deliver_outbound_message("email", "pax@obrs.kh", "Ticket", "Your QR ticket")
+    assert em["mode"] == "smtp_live" and em["delivered"] is True
+    assert len(sent_emails) == 1
+
+    class _FakeResp:
+        is_success = True
+        status_code = 200
+        def json(self):
+            return {"checkout_url": "https://psp.example.com/pay/123"}
+
+    class _FakeClient:
+        def __init__(self, *a, **kw):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *a):
+            return False
+        async def post(self, url, **kw):
+            return _FakeResp()
+
+    monkeypatch.setattr(gateway_service.httpx, "AsyncClient", _FakeClient)
+    monkeypatch.setattr(settings, "SMS_WEBHOOK_URL", "https://sms.example.com/send")
+    sms = await gateway_service.deliver_outbound_message("sms", "+85512345678", "OTP", "123456")
+    assert sms["mode"] == "sms_webhook_live" and sms["delivered"] is True
+
+    monkeypatch.setattr(settings, "PSP_GATEWAY_URL", "https://psp.example.com/sessions")
+    psp = await gateway_service.initiate_hosted_psp_session("int-1", "bkg-1", "14.00", "USD")
+    assert psp["mode"] == "external_psp" and psp["checkout_url"] == "https://psp.example.com/pay/123"
+    gh = gateway_service.check_gateways_health()
+    assert gh["psp"]["configured"] is True and gh["email_smtp"]["configured"] is True and gh["sms_webhook"]["configured"] is True

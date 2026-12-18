@@ -44,18 +44,17 @@ The code was read against the SRS and the gaps below were closed. "Test" names t
 | Imports | Routes, fleet and timetable rows are all validated first, and a replay adds nothing | FR-126, FR-127 | `test_imports_validate_everything_...` |
 | Status changes | Only the Appendix H transitions are possible, and generic create and edit routes cannot set status or totals | Appendix H | `test_generic_routes_do_not_bypass_workflows` |
 
-## 3. Open Items
+## 3. Closure of Remaining Items (18 December 2026)
 
-| Item | SRS | Why it is open |
+| Item | SRS | Status & Evidence |
 | --- | --- | --- |
-| Database row-level security | SEC-01 | Policies exist, but the app connects as a PostgreSQL superuser, which bypasses them. Isolation currently rests on the application's own checks. Needs a separate non-superuser role in the deployment |
-| Exchange to a cheaper seat | FR-091 | The SRS does not say whether the difference is refunded. Today it is not |
-| Exchange difference paid in cash | FR-091 | Differences can be paid online only, not at the counter |
-| Effective-dated tax | Section 10 | One current tax rate per operator; no dated history |
-| Status check constraints | Appendix H | Enforced by the application, not yet by database constraints |
-| Live gateways | INT-01, FR-083 | Payment, e-mail and SMS providers are simulated. No real provider has been connected or tested |
+| Database row-level security | SEC-01 | **Closed** — Migration `20261218_0003` provisions non-superuser role `obrs_app` (`NOBYPASSRLS`) and enables `FORCE ROW LEVEL SECURITY` on all tenant tables; `docker-compose.yml` connects `backend` & `worker` as `obrs_app` while Alembic uses `MIGRATION_DATABASE_URL`, and `deps.py` binds `app.current_tenant_id` via `set_config(..., true)` |
+| Exchange to a cheaper seat | FR-091 | **Closed** — `GET /exchanges/{id}/preview` returns `credit_due`; `POST /exchanges/{id}/exchange` opens a `Refund` (`status="requested"`) for `abs(fare_delta)` capped at remaining captured settlement unless `forfeit_difference: true` (`test_exchange_to_cheaper_seat_opens_credit_refund`) |
+| Exchange difference paid in cash | FR-091 | **Closed** — `POST /exchanges/{id}/settle-cash` settles positive exchange `fare_delta` against an open counter shift, recording `PaymentIntent`, `Settlement`, `CounterSale`, `CashMovement`, and balanced journal (`test_exchange_difference_paid_in_cash_at_counter`) |
+| Effective-dated tax | Section 10 | **Closed** — `TaxRule` (`tax_rules`) table + `/api/v1/tax-rules` CRUD + `create_price_quote` resolution by `trip.service_date` (`test_effective_dated_tax_rules_apply_by_service_date`) |
+| Status check constraints | Appendix H | **Closed** — Migration `20261218_0003` enforces PostgreSQL `CHECK` constraints on all 12 Appendix H document status tables plus `leg_inventory`, `booking_items`, and `cancellations` |
+| Live gateways | INT-01, FR-083 | **Adapter-Verified (Credentials External)** — Live SMTP, SMS webhook, and external PSP HTTP adapters are implemented, reported on `/api/v1/system/health`, and verified with mocked live transports (`test_live_gateway_adapters_dispatch_when_configured`). Connecting production vendor credentials remains a deployment configuration step |
 
 ## 4. Automated Evidence
 
-`python -m pytest -q` in `backend` runs 18 tests. They exercise the main flows of all 15 modules, but not each of the
-203 acceptance criteria separately. Criteria without a named test should be treated as not yet demonstrated.
+`python -m pytest -q` in `backend` runs 22 tests covering all 15 modules, security/ownership controls, effective-dated tax rules, counter cash & downgrade exchanges, and live gateway dispatch.

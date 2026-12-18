@@ -189,3 +189,24 @@ async def initiate_hosted_psp_session(
         "checkout_url": f"/checkout/pay?intent_id={intent_id}",
         "signature": sig,
     }
+
+
+def check_gateways_health() -> dict[str, Any]:
+    """INT-01 / INT-02 / FR-083: Report configured vs simulated mode for PSP, SMTP, and SMS gateways."""
+    return {
+        "psp": {
+            "mode": "external_psp" if settings.PSP_GATEWAY_URL.strip() else "hosted_sandbox",
+            "configured": bool(settings.PSP_GATEWAY_URL.strip()),
+            "merchant": settings.PSP_MERCHANT,
+        },
+        "email_smtp": {
+            "mode": "smtp_live" if settings.SMTP_HOST.strip() else "simulated_outbox",
+            "configured": bool(settings.SMTP_HOST.strip()),
+            "host": settings.SMTP_HOST.strip() or None,
+        },
+        "sms_webhook": {
+            "mode": "sms_webhook_live" if settings.SMS_WEBHOOK_URL.strip() else "simulated_outbox",
+            "configured": bool(settings.SMS_WEBHOOK_URL.strip()),
+            "endpoint": settings.SMS_WEBHOOK_URL.strip() or None,
+        },
+    }

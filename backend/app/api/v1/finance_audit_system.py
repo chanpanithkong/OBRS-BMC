@@ -10,7 +10,7 @@ import uuid
 
 from fastapi import APIRouter, Body, Depends, File, Form, Header, Query, UploadFile
 from fastapi.responses import Response
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -26,7 +26,7 @@ from app.core.deps import (
 from app.core.exceptions import conflict, forbidden, not_found, unprocessable
 from app.core.rbac import ACTION_FLAGS, DEFAULT_RBAC_MATRIX, MODULES, ROLE_DEFINITIONS
 from app.core.security import utc_now
-from app.services.gateway_service import check_redis_health
+from app.services.gateway_service import check_gateways_health, check_redis_health
 from app.models import (
     Attachment,
     AuditEvent,
@@ -1057,6 +1057,19 @@ async def get_system_health(
 ) -> dict[str, Any]:
     minio_info = await check_minio_health()
     redis_info = await check_redis_health()
+    gateways_info = check_gateways_health()
+    db_rls_enforced = False
+    db_role = "sqlite"
+    bind = db.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        row = (
+            await db.execute(
+                text("SELECT current_user, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user")
+            )
+        ).first()
+        if row:
+            db_role = str(row[0])
+            db_rls_enforced = not bool(row[1]) and not bool(row[2])
     backup_dir = Path(settings.PG_BACKUP_DIR)
     backups = sorted(backup_dir.glob("*.dump.gz")) if backup_dir.exists() else []
     pg_backup_info = {
@@ -1098,6 +1111,12 @@ async def get_system_health(
             "MINIO": minio_info,
             "REDIS": redis_info,
             "PG_BACKUP": pg_backup_info,
+            "POSTGRES_RLS": {
+                "status": "enforced" if db_rls_enforced else "app_scoped",
+                "role": db_role,
+                "enforced_at_db": db_rls_enforced,
+            },
+            "GATEWAYS": gateways_info,
             "PSP_WEBHOOK": {
                 "status": "live_gateway" if settings.PSP_GATEWAY_URL.strip() else "configured_sandbox",
                 "merchant": settings.PSP_MERCHANT,

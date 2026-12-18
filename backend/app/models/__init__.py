@@ -71,6 +71,7 @@ from app.models.sch_far_inv_cus import (
     Preference,
     Promotion,
     Quote,
+    TaxRule,
     Traveler,
     Trip,
     TripCall,
@@ -169,4 +170,5 @@ __all__ = [
     "RolePermission",
     "Attachment",
     "Notification",
+    "TaxRule",
 ]

@@ -9,6 +9,7 @@ class Settings(BaseSettings):
     ENVIRONMENT: str = "development"
 
     DATABASE_URL: str = "postgresql+asyncpg://obrs:obrs_secret@localhost:5432/obrs"
+    MIGRATION_DATABASE_URL: str = ""
     SYNC_DATABASE_URL: str = ""
 
     JWT_SECRET_KEY: str = "obrs-ict-bmc-jwt-signing-secret-2026-change-in-prod"

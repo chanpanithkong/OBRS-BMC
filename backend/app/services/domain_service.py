@@ -58,6 +58,7 @@ from app.models import (
     Settlement,
     Shift,
     Station,
+    TaxRule,
     StopCall,
     Swap,
     Ticket,
@@ -456,7 +457,24 @@ async def create_price_quote(
             }
         )
 
-    tax_pct = Decimal(str(op.tax_rate_pct or "0"))
+    # SRS Section 10: Resolve effective-dated TaxRule for trip.service_date (fallback to operator.tax_rate_pct)
+    tax_rules = (
+        await db.execute(
+            select(TaxRule)
+            .where(
+                TaxRule.tenant_id == tenant_id,
+                TaxRule.operator_id == op.id,
+                TaxRule.active.is_(True),
+                TaxRule.effective_from <= trip.service_date,
+            )
+            .order_by(TaxRule.effective_from.desc())
+        )
+    ).scalars().all()
+    active_tax_rule = next(
+        (tr for tr in tax_rules if tr.effective_to is None or tr.effective_to >= trip.service_date),
+        None,
+    )
+    tax_pct = Decimal(str(active_tax_rule.rate_pct)) if active_tax_rule else Decimal(str(op.tax_rate_pct or "0"))
     tax_total = ((net_fare * tax_pct) / Decimal("100")).quantize(Decimal("0.01"))
     payable_total = (net_fare + fee_total + tax_total).quantize(Decimal("0.01"))
     rate_khr = Decimal(str(op.exchange_rate_khr or settings.DEFAULT_EXCHANGE_RATE_KHR))
@@ -487,6 +505,8 @@ async def create_price_quote(
         "fee_lines": fee_lines,
         "tax_rate_pct": str(tax_pct.quantize(Decimal("0.01"))),
         "tax_total": str(tax_total),
+        "tax_rule_id": str(active_tax_rule.id) if active_tax_rule else None,
+        "tax_code": active_tax_rule.tax_code if active_tax_rule else "OPERATOR_DEFAULT",
         "payable_total": str(payable_total),
         "rate_snapshot_khr": str(rate_khr.quantize(Decimal("0.01"))),
         "khr_equivalent": str(khr_equiv),

@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 import uuid
 from fastapi import Depends, Header, Request
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -29,6 +29,16 @@ class PrincipalContext:
     active_station_id: uuid.UUID | None = None
     assigned_station_ids: list[uuid.UUID] = field(default_factory=list)
     permissions: dict[str, dict[str, bool]] = field(default_factory=dict)
+
+
+async def apply_rls_tenant(db: AsyncSession, tenant_id: uuid.UUID) -> None:
+    """SEC-01: Bind PostgreSQL transaction-local RLS tenant variable (no-op on SQLite)."""
+    bind = db.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        await db.execute(
+            text("SELECT set_config('app.current_tenant_id', :tid, true)"),
+            {"tid": str(tenant_id)},
+        )
 
 
 async def load_role_permissions(
@@ -99,6 +109,7 @@ async def get_optional_principal(
 
     tenant_id = uuid.UUID(str(tid_str))
     session_id = uuid.UUID(str(sid_str))
+    await apply_rls_tenant(db, tenant_id)
 
     sess = (
         await db.execute(
@@ -284,6 +295,7 @@ async def resolve_public_tenant_id(
     operator_code: str | None = None,
 ) -> uuid.UUID:
     if ctx is not None:
+        await apply_rls_tenant(db, ctx.tenant_id)
         return ctx.tenant_id
     if operator_code:
         op = (
@@ -291,10 +303,12 @@ async def resolve_public_tenant_id(
         ).scalar_one_or_none()
         if not op:
             raise unprocessable("UNKNOWN_OPERATOR", f"Unknown operator_code: {operator_code}")
+        await apply_rls_tenant(db, op.id)
         return op.id
     first_op = (
         await db.execute(select(Operator).order_by(Operator.operator_code.asc()))
     ).scalars().first()
     if not first_op:
         raise unprocessable("NO_OPERATOR", "No operator provisioned")
+    await apply_rls_tenant(db, first_op.id)
     return first_op.id

@@ -30,6 +30,7 @@ from app.models import (
     Manifest,
     Message,
     Notice,
+    Operator,
     PaymentIntent,
     Policy,
     Reaccommodation,
@@ -273,8 +274,163 @@ async def preview_exchange(
         "new_fare": str(new_fare.quantize(Decimal("0.01"))),
         "fare_delta": str(delta.quantize(Decimal("0.01"))),
         "additional_payment_required": delta > Decimal("0") and ex.settlement_id is None,
+        "counter_cash_eligible": delta > Decimal("0") and ex.settlement_id is None,
+        "credit_due": str((-delta).quantize(Decimal("0.01"))) if delta < Decimal("0") else "0.00",
         "policy_version": pol.version,
     }
+
+
+@router.post("/exchanges/{id}/settle-cash")
+async def settle_exchange_cash(
+    id: uuid.UUID,
+    request: Request,
+    payload: dict[str, Any] = Body(default={}),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    ctx: PrincipalContext = Depends(require_permission("fin.shifts:M")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """FR-091 / FR-112: Settle positive exchange fare difference in cash against an open counter shift."""
+    if not is_staff(ctx) or not ctx.staff:
+        raise forbidden("STAFF_REQUIRED", "Only station counter staff can settle exchange differences in cash")
+    op_key = str(idempotency_key or payload.get("operation_key") or f"ex-cash:{id}")
+    eff_now = getattr(request.state, "effective_now", None) or utc_now()
+    cached = await check_idempotency(db, ctx.tenant_id, f"exchange_cash:{id}", op_key, payload)
+    if cached:
+        return cached
+
+    ex = (
+        await db.execute(
+            select(Exchange).where(Exchange.id == id, Exchange.tenant_id == ctx.tenant_id).with_for_update()
+        )
+    ).scalar_one_or_none()
+    if not ex:
+        raise not_found("EXCHANGE_NOT_FOUND", "Exchange not found")
+    if ex.status not in ("proposed", "secured"):
+        raise conflict("INVALID_STATE", f"Cannot settle cash for an exchange in status {ex.status}")
+    if ex.settlement_id is not None:
+        raise conflict("ALREADY_SETTLED", "This exchange fare difference is already settled")
+
+    old_item = (
+        await db.execute(select(BookingItem).where(BookingItem.id == ex.old_item_id).with_for_update())
+    ).scalar_one()
+    bkg = (await db.execute(select(Booking).where(Booking.id == old_item.booking_id))).scalar_one()
+    new_hold = (
+        await db.execute(select(Hold).where(Hold.id == ex.new_hold_id).with_for_update())
+    ).scalar_one_or_none()
+    if not new_hold or new_hold.status != "active" or (ensure_utc(new_hold.expires_at) or eff_now) <= eff_now:
+        raise conflict("REPLACEMENT_HOLD_INVALID", "Replacement seat hold expired or unavailable")
+
+    terms = await exchange_terms(db, old_item, new_hold)
+    ex.fare_delta = terms.delta
+    if terms.delta <= Decimal("0.00"):
+        raise conflict("NO_POSITIVE_DELTA", "No positive fare difference is due on this exchange")
+
+    shift_id_raw = payload.get("shift_id")
+    if shift_id_raw:
+        shift = (
+            await db.execute(
+                select(Shift)
+                .where(Shift.id == uuid.UUID(str(shift_id_raw)), Shift.tenant_id == ctx.tenant_id)
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+    else:
+        shift = (
+            await db.execute(
+                select(Shift)
+                .where(
+                    Shift.tenant_id == ctx.tenant_id,
+                    Shift.cashier_id == ctx.staff.id,
+                    Shift.status == "open",
+                    Shift.currency == terms.currency,
+                )
+                .with_for_update()
+            )
+        ).scalars().first()
+    if not shift or shift.status != "open":
+        raise conflict("OPEN_SHIFT_REQUIRED", "An open counter cash shift in the booking currency is required")
+    verify_station_scope(ctx, shift.station_id)
+    if shift.currency != terms.currency:
+        raise conflict("CURRENCY_MISMATCH", f"Open shift currency {shift.currency} does not match {terms.currency}")
+
+    op_row = (await db.execute(select(Operator).where(Operator.id == ctx.tenant_id))).scalar_one()
+    rate_snap = Decimal(str(op_row.exchange_rate_khr or settings.DEFAULT_EXCHANGE_RATE_KHR))
+    pi_doc = await next_document_number(db, ctx.tenant_id, "PAY", eff_now.year)
+    pi = PaymentIntent(
+        tenant_id=ctx.tenant_id,
+        created_by=ctx.actor_ref,
+        doc_number=pi_doc,
+        status="captured",
+        booking_id=bkg.id,
+        exchange_id=ex.id,
+        amount=terms.delta,
+        currency=terms.currency,
+        provider_ref=f"CASH-EX-{shift.doc_number}-{pi_doc}",
+        operation_key=f"ex-cash:{ex.id}:{op_key}",
+        tender_code="CASH",
+    )
+    db.add(pi)
+    await db.flush()
+
+    stl = Settlement(
+        tenant_id=ctx.tenant_id,
+        created_by=ctx.actor_ref,
+        intent_id=pi.id,
+        amount=terms.delta,
+        currency=terms.currency,
+        captured_at=eff_now,
+        tender_currency=shift.currency,
+        tender_amount=terms.delta,
+        rate_snapshot=rate_snap,
+    )
+    db.add(stl)
+    await db.flush()
+
+    db.add(
+        CounterSale(
+            tenant_id=ctx.tenant_id,
+            created_by=ctx.actor_ref,
+            booking_id=bkg.id,
+            shift_id=shift.id,
+            agent_id=ctx.staff.id,
+            tender_type="CASH",
+        )
+    )
+    db.add(
+        CashMovement(
+            tenant_id=ctx.tenant_id,
+            created_by=ctx.actor_ref,
+            shift_id=shift.id,
+            booking_id=bkg.id,
+            amount=terms.delta,
+            movement_type="RECEIPT",
+        )
+    )
+    await post_balanced_journal(
+        db,
+        ctx.tenant_id,
+        ctx.actor_ref,
+        event_ref=f"EXCHANGE-CASH-{ex.doc_number}",
+        currency=terms.currency,
+        lines=[
+            ("100", terms.delta, Decimal("0.00"), f"Counter cash exchange difference for {bkg.pnr}"),
+            ("230", Decimal("0.00"), terms.delta, f"Deferred exchange fare delta for {bkg.pnr}"),
+        ],
+        settlement_id=stl.id,
+    )
+
+    ex.settlement_id = stl.id
+    if ex.status == "proposed":
+        transition_doc_status(ex, "secured")
+    ex.row_version += 1
+    await record_audit_event(
+        db, ctx.tenant_id, ctx.actor_ref, "EXCHANGE_CASH_SETTLED", f"exchange:{ex.id}", None,
+        {"shift_id": str(shift.id), "amount": str(terms.delta), "currency": terms.currency},
+    )
+    res = {**serialize_model(ex), "settlement": serialize_model(stl), "payment_intent": serialize_model(pi)}
+    await save_idempotency(db, ctx.tenant_id, ctx.actor_ref, f"exchange_cash:{id}", op_key, payload, 200, res)
+    await db.commit()
+    return res
 
 
 @router.post("/exchanges/{id}/exchange")
@@ -359,12 +515,70 @@ async def commit_exchange(
     old_item.fare = terms.new_fare
     ex.new_item_id = old_item.id
     transition_doc_status(ex, "committed")
+
+    # FR-091: When exchanging to a cheaper seat (negative delta), open a Refund request for the credit
+    # unless the caller explicitly chooses to forfeit the difference.
+    credit_refund_obj: Refund | None = None
+    forfeit_diff = bool(payload.get("forfeit_difference", False))
+    if terms.delta < Decimal("0.00") and not forfeit_diff:
+        credit_amt = (-terms.delta).quantize(Decimal("0.01"))
+        src_stl = (
+            await db.execute(
+                select(Settlement)
+                .join(PaymentIntent, PaymentIntent.id == Settlement.intent_id)
+                .where(
+                    PaymentIntent.booking_id == bkg.id,
+                    PaymentIntent.tenant_id == ctx.tenant_id,
+                    Settlement.currency == terms.currency,
+                )
+                .order_by(Settlement.captured_at.desc())
+            )
+        ).scalars().first()
+        if src_stl:
+            prior_rfds = (
+                await db.execute(
+                    select(Refund).where(
+                        Refund.settlement_id == src_stl.id,
+                        Refund.status.in_(("requested", "approved", "submitted", "paid")),
+                    )
+                )
+            ).scalars().all()
+            already_refunded = sum((Decimal(str(r.amount)) for r in prior_rfds), Decimal("0.00"))
+            available_credit = max(Decimal("0.00"), Decimal(str(src_stl.amount)) - already_refunded)
+            capped_credit = min(credit_amt, available_credit).quantize(Decimal("0.01"))
+            if capped_credit > Decimal("0.00"):
+                rfd_doc = await next_document_number(db, ctx.tenant_id, "RFD", eff_now.year)
+                credit_refund_obj = Refund(
+                    tenant_id=ctx.tenant_id,
+                    created_by=ctx.actor_ref,
+                    doc_number=rfd_doc,
+                    status="requested",
+                    idempotency_digest=canonical_digest({"exchange_id": str(ex.id), "amount": str(capped_credit)}),
+                    cancel_id=None,
+                    settlement_id=src_stl.id,
+                    amount=capped_credit,
+                    operation_key=f"ex-credit:{ex.id}",
+                    requested_by=ctx.staff.id if ctx.staff else None,
+                    currency=terms.currency,
+                )
+                db.add(credit_refund_obj)
+                await db.flush()
+
     await record_audit_event(
         db, ctx.tenant_id, ctx.actor_ref, "EXCHANGE_COMMITTED", f"booking:{bkg.id}", None,
-        {"exchange_id": str(ex.id), "fare_delta": str(terms.delta)},
+        {
+            "exchange_id": str(ex.id),
+            "fare_delta": str(terms.delta),
+            "credit_refund_id": str(credit_refund_obj.id) if credit_refund_obj else None,
+            "forfeit_difference": forfeit_diff,
+        },
     )
 
-    res = {**serialize_model(ex), "new_ticket": serialize_model(new_tkt)}
+    res = {
+        **serialize_model(ex),
+        "new_ticket": serialize_model(new_tkt),
+        "credit_refund": serialize_model(credit_refund_obj) if credit_refund_obj else None,
+    }
     await save_idempotency(db, ctx.tenant_id, ctx.actor_ref, f"exchange_commit:{id}", op_key, payload, 200, res)
     await db.commit()
     return res

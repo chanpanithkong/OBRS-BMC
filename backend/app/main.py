@@ -53,8 +53,12 @@ async def _background_expiry_loop() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+    if settings.DATABASE_URL.startswith("sqlite") or not settings.MIGRATION_DATABASE_URL:
+        try:
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+        except Exception:
+            logger.info("Skipping create_all (schema managed by Alembic migrations)")
     if settings.AUTO_SEED:
         async with AsyncSessionLocal() as db:
             await seed_database(db)

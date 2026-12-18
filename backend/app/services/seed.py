@@ -29,6 +29,7 @@ from app.models import (
     Staff,
     Station,
     StopCall,
+    TaxRule,
     Trip,
     TripCall,
     Vehicle,
@@ -431,6 +432,19 @@ async def seed_database(db: AsyncSession) -> None:
             fee_basis="per_booking",
             refundable=False,
             currency="USD",
+            active=True,
+        )
+    )
+    db.add(
+        TaxRule(
+            tenant_id=op1_id,
+            created_by="seed",
+            operator_id=op1_id,
+            tax_code="VAT-0",
+            display_name="Cambodia Passenger Transport VAT Exempt (Baseline)",
+            rate_pct=Decimal("0.0000"),
+            effective_from=date(2025, 1, 1),
+            effective_to=None,
             active=True,
         )
     )

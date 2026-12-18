@@ -38,6 +38,7 @@ from app.models import (
     Seat,
     Station,
     StopCall,
+    TaxRule,
     Trip,
     TripCall,
     Vehicle,
@@ -1181,3 +1182,93 @@ async def expire_hold_endpoint(
     await record_audit_event(db, ctx.tenant_id, ctx.actor_ref, "HOLD_EXPIRED", f"hold:{hold.id}")
     await db.commit()
     return serialize_model(hold)
+
+
+# --- SRS Section 10: Effective-dated Tax Rate History ---
+@router.get("/tax-rules")
+async def list_tax_rules(
+    ctx: PrincipalContext = Depends(require_permission("far.fee_rules:V")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    rows = (
+        await db.execute(
+            select(TaxRule)
+            .where(TaxRule.tenant_id == ctx.tenant_id)
+            .order_by(TaxRule.effective_from.desc())
+        )
+    ).scalars().all()
+    return {"items": [serialize_model(r) for r in rows], "total": len(rows)}
+
+
+@router.post("/tax-rules", status_code=201)
+async def create_tax_rule(
+    payload: dict[str, Any] = Body(...),
+    ctx: PrincipalContext = Depends(require_permission("far.fee_rules:M")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    try:
+        eff_from = date.fromisoformat(str(payload["effective_from"])[:10])
+        eff_to = date.fromisoformat(str(payload["effective_to"])[:10]) if payload.get("effective_to") else None
+        rate_pct = Decimal(str(payload.get("rate_pct", "0")))
+    except (KeyError, ValueError, Exception) as exc:
+        raise unprocessable("INVALID_TAX_RULE", f"Invalid tax rule payload: {exc}")
+    if rate_pct < Decimal("0") or rate_pct > Decimal("100"):
+        raise unprocessable("INVALID_TAX_RATE", "Tax rate_pct must be between 0 and 100")
+    if eff_to is not None and eff_to < eff_from:
+        raise unprocessable("INVALID_DATE_RANGE", "effective_to must be on or after effective_from")
+
+    rule = TaxRule(
+        tenant_id=ctx.tenant_id,
+        created_by=ctx.actor_ref,
+        operator_id=ctx.tenant_id,
+        tax_code=str(payload.get("tax_code") or "VAT").strip().upper(),
+        display_name=str(payload.get("display_name") or "Standard VAT").strip(),
+        rate_pct=rate_pct,
+        effective_from=eff_from,
+        effective_to=eff_to,
+        active=bool(payload.get("active", True)),
+    )
+    db.add(rule)
+    await db.flush()
+    await record_audit_event(
+        db, ctx.tenant_id, ctx.actor_ref, "TAX_RULE_CREATED", f"tax_rule:{rule.id}", None,
+        {"tax_code": rule.tax_code, "rate_pct": str(rate_pct), "effective_from": eff_from.isoformat()},
+    )
+    await db.commit()
+    return serialize_model(rule)
+
+
+@router.put("/tax-rules/{id}")
+async def update_tax_rule(
+    id: uuid.UUID,
+    payload: dict[str, Any] = Body(...),
+    ctx: PrincipalContext = Depends(require_permission("far.fee_rules:M")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    rule = (
+        await db.execute(select(TaxRule).where(TaxRule.id == id, TaxRule.tenant_id == ctx.tenant_id))
+    ).scalar_one_or_none()
+    if not rule:
+        raise not_found("TAX_RULE_NOT_FOUND", "Tax rule not found")
+    assert_row_version(rule, payload.get("row_version"))
+    if "tax_code" in payload:
+        rule.tax_code = str(payload["tax_code"]).strip().upper()
+    if "display_name" in payload:
+        rule.display_name = str(payload["display_name"]).strip()
+    if "rate_pct" in payload:
+        rate_pct = Decimal(str(payload["rate_pct"]))
+        if rate_pct < Decimal("0") or rate_pct > Decimal("100"):
+            raise unprocessable("INVALID_TAX_RATE", "Tax rate_pct must be between 0 and 100")
+        rule.rate_pct = rate_pct
+    if "effective_from" in payload:
+        rule.effective_from = date.fromisoformat(str(payload["effective_from"])[:10])
+    if "effective_to" in payload:
+        rule.effective_to = date.fromisoformat(str(payload["effective_to"])[:10]) if payload["effective_to"] else None
+    if "active" in payload:
+        rule.active = bool(payload["active"])
+    if rule.effective_to is not None and rule.effective_to < rule.effective_from:
+        raise unprocessable("INVALID_DATE_RANGE", "effective_to must be on or after effective_from")
+    rule.row_version += 1
+    await record_audit_event(db, ctx.tenant_id, ctx.actor_ref, "TAX_RULE_UPDATED", f"tax_rule:{rule.id}")
+    await db.commit()
+    return serialize_model(rule)
