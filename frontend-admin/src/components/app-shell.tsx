@@ -6,6 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import {
   AlertTriangle,
   Armchair,
+  BadgePercent,
   Bell,
   Building2,
   Bus,
@@ -274,6 +275,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       ...(can("BKG", "view") || can("FIN", "view")
         ? [{ label: "Counter Agent POS Desk", sub: "Visual Walk-In Seat Selection, Cash Till & Instant QR Tickets", href: "/counter" }]
         : []),
+      ...(can("FAR", "view")
+        ? [{ label: "Pricing & Tax Studio", sub: "Segment Fare Matrix, Promo Codes, Fee Rules & Tax History", href: "/pricing" }]
+        : []),
       { label: "Reports & Journal", sub: "Operational Reports & Trial Balance", href: "/reports" },
       { label: "Settings & RBAC Matrix", sub: "Operator Profile, Roles & Permissions", href: "/settings" },
       { label: "My Account", sub: "Profile, Security & Active Sessions", href: "/account" },
@@ -408,6 +412,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   active={cleanPath.startsWith("/counter")}
                   icon={<Wallet className="h-4 w-4" />}
                   label={tr("Counter POS")}
+                  collapsed={sidebarCollapsed}
+                />
+              )}
+              {can("FAR", "view") && (
+                <NavItem
+                  href="/pricing"
+                  active={cleanPath.startsWith("/pricing")}
+                  icon={<BadgePercent className="h-4 w-4" />}
+                  label={tr("Pricing Studio")}
                   collapsed={sidebarCollapsed}
                 />
               )}
