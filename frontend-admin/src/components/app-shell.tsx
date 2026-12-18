@@ -271,6 +271,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       ...(can("OPS", "view") || can("BRD", "view") || can("FIN", "view")
         ? [{ label: "Station Supervisor Desk", sub: "Cash Tills, Variances, Coach Swaps, Refunds & Gate Manifests", href: "/supervisor" }]
         : []),
+      ...(can("BKG", "view") || can("FIN", "view")
+        ? [{ label: "Counter Agent POS Desk", sub: "Visual Walk-In Seat Selection, Cash Till & Instant QR Tickets", href: "/counter" }]
+        : []),
       { label: "Reports & Journal", sub: "Operational Reports & Trial Balance", href: "/reports" },
       { label: "Settings & RBAC Matrix", sub: "Operator Profile, Roles & Permissions", href: "/settings" },
       { label: "My Account", sub: "Profile, Security & Active Sessions", href: "/account" },
@@ -396,6 +399,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   active={cleanPath.startsWith("/supervisor")}
                   icon={<ShieldCheck className="h-4 w-4" />}
                   label={tr("Supervisor Desk")}
+                  collapsed={sidebarCollapsed}
+                />
+              )}
+              {(can("BKG", "view") || can("FIN", "view")) && (
+                <NavItem
+                  href="/counter"
+                  active={cleanPath.startsWith("/counter")}
+                  icon={<Wallet className="h-4 w-4" />}
+                  label={tr("Counter POS")}
                   collapsed={sidebarCollapsed}
                 />
               )}
