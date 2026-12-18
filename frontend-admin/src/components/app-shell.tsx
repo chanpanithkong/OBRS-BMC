@@ -265,6 +265,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const commandItems = useMemo(() => {
     const base = [
       { label: "Dashboard", sub: "Executive Overview", href: "/dashboard" },
+      ...(can("NET", "view") || can("FLT", "view") || can("SCH", "view")
+        ? [{ label: "Service Planner Studio", sub: "Visual Routes, Coach Layouts, Calendars & Weekly Timetable", href: "/planner" }]
+        : []),
       { label: "Reports & Journal", sub: "Operational Reports & Trial Balance", href: "/reports" },
       { label: "Settings & RBAC Matrix", sub: "Operator Profile, Roles & Permissions", href: "/settings" },
       { label: "My Account", sub: "Profile, Security & Active Sessions", href: "/account" },
@@ -375,6 +378,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 label={tr("Dashboard")}
                 collapsed={sidebarCollapsed}
               />
+              {(can("NET", "view") || can("FLT", "view") || can("SCH", "view")) && (
+                <NavItem
+                  href="/planner"
+                  active={cleanPath.startsWith("/planner")}
+                  icon={<Compass className="h-4 w-4" />}
+                  label={tr("Planner Studio")}
+                  collapsed={sidebarCollapsed}
+                />
+              )}
               <NavItem
                 href="/reports"
                 active={cleanPath.startsWith("/reports")}
