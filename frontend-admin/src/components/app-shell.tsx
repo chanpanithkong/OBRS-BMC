@@ -278,6 +278,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       ...(can("FAR", "view")
         ? [{ label: "Pricing & Tax Studio", sub: "Segment Fare Matrix, Promo Codes, Fee Rules & Tax History", href: "/pricing" }]
         : []),
+      ...(can("BRD", "view")
+        ? [{ label: "Gate Boarding Desk", sub: "HID QR Scanner, Live Manifest Roster & Instant Boarding", href: "/boarding" }]
+        : []),
       { label: "Reports & Journal", sub: "Operational Reports & Trial Balance", href: "/reports" },
       { label: "Settings & RBAC Matrix", sub: "Operator Profile, Roles & Permissions", href: "/settings" },
       { label: "My Account", sub: "Profile, Security & Active Sessions", href: "/account" },
@@ -421,6 +424,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   active={cleanPath.startsWith("/pricing")}
                   icon={<BadgePercent className="h-4 w-4" />}
                   label={tr("Pricing Studio")}
+                  collapsed={sidebarCollapsed}
+                />
+              )}
+              {can("BRD", "view") && (
+                <NavItem
+                  href="/boarding"
+                  active={cleanPath.startsWith("/boarding")}
+                  icon={<QrCode className="h-4 w-4" />}
+                  label={tr("Gate Boarding")}
                   collapsed={sidebarCollapsed}
                 />
               )}
