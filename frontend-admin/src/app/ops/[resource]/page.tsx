@@ -3,21 +3,29 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import {
+  Ban,
+  CalendarPlus,
   CheckCircle2,
+  ClipboardCheck,
   Download,
   Eye,
   Layers,
+  Megaphone,
+  Play,
   Plus,
   QrCode,
   RefreshCw,
+  Repeat,
+  RotateCcw,
   Search,
+  Send,
   Wallet,
-  XCircle,
 } from "lucide-react";
 import { useAuth } from "@/components/auth-provider";
+import { ImportRowsEditor } from "@/components/import-rows-editor";
+import { FieldControl, fetchLabels, RecordLabels, RecordValue, useRecordLabels } from "@/components/record-ui";
 import { TableRowsSkeleton } from "@/components/skeletons";
 import {
-  Badge,
   Button,
   FieldLabel,
   Input,
@@ -27,13 +35,58 @@ import {
   PillSwitch,
   Section,
   Select,
-  statusToTone,
   TableEmpty,
   Th,
 } from "@/components/ui";
 import { OPS_BY_SLUG, OpsActionSpec, OpsFieldSpec } from "@/lib/ops-catalog";
-import { apiFetch, downloadFile, formatMoney } from "@/lib/api";
+import { apiFetch, downloadFile, fetchAll, fetchDeskReference } from "@/lib/api";
 import { useBarcodeScanner } from "@/lib/use-barcode-scanner";
+
+const ACTION_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
+  announce: Megaphone,
+  apply: Repeat,
+  approve: CheckCircle2,
+  cancel: Ban,
+  cancel_item: Ban,
+  commit: CheckCircle2,
+  disable: Ban,
+  dispatch: Send,
+  materialize: CalendarPlus,
+  publish: Send,
+  resolve: CheckCircle2,
+  reverse: RotateCcw,
+  review: ClipboardCheck,
+  run: Play,
+  submit: Send,
+  suspend: Ban,
+  validate: ClipboardCheck,
+};
+
+const actionIcon = (id: string) => {
+  const Icon = ACTION_ICONS[id];
+  return Icon ? <Icon className="h-3.5 w-3.5" /> : null;
+};
+
+/** Stops and seats chosen for another route or departure no longer fit. */
+const clearedDependents = (fields: OpsFieldSpec[]) =>
+  Object.fromEntries(
+    fields.filter((f) => ["/stop-calls", "/seats"].includes(f.relationEndpoint || "")).map((f) => [f.name, ""])
+  );
+
+async function fetchAllLabels(refs: Record<string, string[]>): Promise<RecordLabels> {
+  const merged: RecordLabels = {};
+  await Promise.all(
+    Object.entries(refs).flatMap(([kind, all]) => {
+      const ids = Array.from(new Set(all));
+      // The API names at most 200 records of one kind per request
+      return Array.from({ length: Math.ceil(ids.length / 200) }, async (_, i) => {
+        const part = await fetchLabels({ [kind]: ids.slice(i * 200, (i + 1) * 200) });
+        merged[kind] = { ...merged[kind], ...part[kind] };
+      });
+    })
+  );
+  return merged;
+}
 
 export default function OpsResourcePage() {
   const params = useParams();
@@ -54,7 +107,9 @@ export default function OpsResourcePage() {
   // Create modal state
   const [createOpen, setCreateOpen] = useState(false);
   const [formValues, setFormValues] = useState<Record<string, any>>({});
-  const [relationOptions, setRelationOptions] = useState<Record<string, { value: string; label: string }[]>>({});
+  const [relationRows, setRelationRows] = useState<Record<string, any[]>>({});
+  const [relationLabels, setRelationLabels] = useState<RecordLabels>({});
+  const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
 
   // Row action prompt modal
@@ -62,32 +117,6 @@ export default function OpsResourcePage() {
   const [actionInput, setActionInput] = useState("");
 
   // Specialized operational modals: Counter POS, Gate Scanner, Open Cash Shift, Generate Manifest, Price Quote
-  const [posOpen, setPosOpen] = useState(false);
-  const [posShifts, setPosShifts] = useState<any[]>([]);
-  const [posTrips, setPosTrips] = useState<any[]>([]);
-  const [posCalls, setPosCalls] = useState<any[]>([]);
-  const [posSeats, setPosSeats] = useState<any[]>([]);
-  const [posForm, setPosForm] = useState({
-    shift_id: "",
-    trip_id: "",
-    from_call_id: "",
-    to_call_id: "",
-    seat_id: "",
-    traveler_name: "",
-    contact_phone: "",
-  });
-
-  const [gateOpen, setGateOpen] = useState(false);
-  const [gateDevices, setGateDevices] = useState<any[]>([]);
-  const [gateCalls, setGateCalls] = useState<any[]>([]);
-  const [gateForm, setGateForm] = useState({
-    device_assignment_id: "",
-    trip_id: "",
-    call_id: "",
-    opaque_credential: "",
-  });
-  const [gateOutcome, setGateOutcome] = useState<any | null>(null);
-
   const [shiftModalOpen, setShiftModalOpen] = useState(false);
   const [shiftForm, setShiftForm] = useState({
     till_code: "TILL-PP-02",
@@ -99,6 +128,8 @@ export default function OpsResourcePage() {
   const [manifestTrips, setManifestTrips] = useState<any[]>([]);
   const [manifestCalls, setManifestCalls] = useState<any[]>([]);
   const [manifestForm, setManifestForm] = useState({ trip_id: "", call_id: "", offline_mode: false });
+
+  const labels = useRecordLabels(items);
 
   const loadData = useCallback(async () => {
     if (!meta) return;
@@ -131,17 +162,13 @@ export default function OpsResourcePage() {
     loadData();
   }, [loadData]);
 
-  // HID Keyboard-Wedge QR/Barcode Scanner on Gate Boarding Scans & Tickets & Counter POS!
+  // A code from a handheld scanner searches the list; on the scan log it opens the boarding desk
   useBarcodeScanner(
     (scannedCode) => {
-      if (slug === "scans" || gateOpen) {
-        setGateOpen(true);
-        setGateForm((prev) => ({ ...prev, opaque_credential: scannedCode }));
-      } else {
-        setQuery(scannedCode);
-      }
+      if (slug === "scans") router.push("/boarding");
+      else setQuery(scannedCode);
     },
-    slug === "scans" || slug === "tickets" || slug === "counter-sales" || gateOpen
+    slug === "scans" || slug === "tickets" || slug === "counter-sales"
   );
 
   const openCreateModal = async () => {
@@ -149,52 +176,67 @@ export default function OpsResourcePage() {
     const defaults: Record<string, any> = {};
     for (const f of meta.fields) {
       if (f.type === "boolean") defaults[f.name] = true;
+      else if (f.type === "import-rows") defaults[f.name] = [];
+      else if (f.type === "timezone") defaults[f.name] = "Asia/Phnom_Penh";
       else if (f.options?.length) defaults[f.name] = f.options[0].value;
       else defaults[f.name] = "";
     }
     setFormValues(defaults);
+    setFormError("");
     setCreateOpen(true);
 
-    // Load relational dropdown options
-    const rels: Record<string, { value: string; label: string }[]> = {};
-    await Promise.all(
+    const lists = await Promise.all(
       meta.fields
         .filter((f) => f.type === "relation" && f.relationEndpoint)
-        .map(async (f) => {
-          try {
-            const res = await apiFetch(`${f.relationEndpoint}?page_size=100`);
-            rels[f.name] = (res.items || []).map((it: any) => ({
-              value: String(it.id),
-              label: `${it[f.relationLabelKey || "id"]}${
-                f.relationSecondaryKey && it[f.relationSecondaryKey]
-                  ? ` (${String(it[f.relationSecondaryKey]).slice(0, 24)})`
-                  : ""
-              }`,
-            }));
-            if (rels[f.name].length > 0 && !defaults[f.name]) {
-              setFormValues((prev) => ({ ...prev, [f.name]: rels[f.name][0].value }));
-            }
-          } catch {
-            rels[f.name] = [];
-          }
-        })
+        .map(async (f) => [f.name, await fetchAll(f.relationEndpoint!, 3).catch(() => [])] as const)
     );
-    setRelationOptions(rels);
+    const rows = Object.fromEntries(lists);
+    const refs: Record<string, string[]> = {};
+    for (const f of meta.fields) {
+      if (rows[f.name]) (refs[f.relationEndpoint!.slice(1)] ||= []).push(...rows[f.name].map((r: any) => r.id));
+      // Stops of different routes share names, so the list also says which route each belongs to
+      if (f.relationEndpoint === "/stop-calls") (refs.routes ||= []).push(...rows[f.name].map((r: any) => r.route_id));
+    }
+    setRelationRows(rows);
+    setRelationLabels(await fetchAllLabels(refs));
+  };
+
+  /** Choices for a linked field, narrowed to the route, departure or coach already picked in the form. */
+  const relationOptions = (f: OpsFieldSpec): { value: string; label: string }[] => {
+    const kind = (f.relationEndpoint || "").slice(1);
+    const trip = relationRows.trip_id?.find((t) => t.id === formValues.trip_id);
+    const routeId = formValues.route_id || trip?.route_id;
+    let rows = relationRows[f.name] || [];
+    if (kind === "stop-calls" && routeId) rows = rows.filter((c) => c.route_id === routeId);
+    if (kind === "seats" && trip) rows = rows.filter((c) => c.layout_id === trip.layout_id);
+    if (kind === "stop-calls") rows = [...rows].sort((a, b) => a.ordinal - b.ordinal);
+    if (kind === "seats") rows = [...rows].sort((a, b) => a.row_no - b.row_no || a.col_no - b.col_no);
+    return rows.map((row) => {
+      const name = relationLabels[kind]?.[row.id] || row.doc_number || row.display_name || row.id.slice(0, 8);
+      const route = kind === "stop-calls" && !routeId ? relationLabels.routes?.[row.route_id]?.split(" · ")[0] : "";
+      return { value: row.id, label: route ? `${route} · ${name}` : name };
+    });
   };
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!meta) return;
+    const missing = meta.fields.filter(
+      (f) => f.required && f.type !== "boolean" && (!formValues[f.name] || formValues[f.name].length === 0)
+    );
+    if (missing.length) {
+      setFormError(`${tr("Please fill in")}: ${missing.map((f) => tr(f.label)).join(", ")}`);
+      return;
+    }
     setSaving(true);
     setBanner(null);
+    setFormError("");
     try {
       const payload: Record<string, any> = {};
       for (const f of meta.fields) {
         const raw = formValues[f.name];
         if (raw === "" || raw === undefined) continue;
-        if (f.type === "json") {
-          payload[f.name] = JSON.parse(raw);
-        } else if (f.type === "number") {
+        if (f.type === "number") {
           payload[f.name] = Number(raw);
         } else {
           payload[f.name] = raw;
@@ -208,7 +250,7 @@ export default function OpsResourcePage() {
       setBanner({ tone: "success", text: tr("Record created successfully") });
       loadData();
     } catch (err: any) {
-      setBanner({ tone: "danger", text: err?.message || "Creation failed" });
+      setFormError(err?.message || tr("Creation failed"));
     } finally {
       setSaving(false);
     }
@@ -242,139 +284,6 @@ export default function OpsResourcePage() {
     }
   };
 
-  // Counter POS Loader & Submit (API-BKG-012)
-  const openCounterPos = async () => {
-    setPosOpen(true);
-    try {
-      const [shRes, trRes] = await Promise.all([
-        apiFetch("/shifts?status=open&page_size=50"),
-        apiFetch("/trips?status=published&page_size=50"),
-      ]);
-      const shifts = shRes.items || [];
-      const trips = trRes.items || [];
-      setPosShifts(shifts);
-      setPosTrips(trips);
-      if (trips[0]) {
-        await loadPosTripDetails(trips[0], shifts[0]?.id || "");
-      }
-    } catch (err: any) {
-      setBanner({ tone: "danger", text: err?.message || "Could not load POS data" });
-    }
-  };
-
-  const loadPosTripDetails = async (tripObj: any, shiftId: string) => {
-    try {
-      const [scRes, avRes] = await Promise.all([
-        apiFetch("/stop-calls?page_size=100"),
-        apiFetch(`/trips/${tripObj.id}/availability`),
-      ]);
-      const routeCalls = (scRes.items || [])
-        .filter((c: any) => c.route_id === tripObj.route_id)
-        .sort((a: any, b: any) => a.ordinal - b.ordinal);
-      const freeSeats = (avRes.seat_list || []).filter((s: any) => s.selectable);
-      setPosCalls(routeCalls);
-      setPosSeats(freeSeats);
-      setPosForm({
-        shift_id: shiftId,
-        trip_id: tripObj.id,
-        from_call_id: routeCalls[0]?.id || "",
-        to_call_id: routeCalls[routeCalls.length - 1]?.id || "",
-        seat_id: freeSeats[0]?.seat_id || "",
-        traveler_name: "",
-        contact_phone: "",
-      });
-    } catch {
-      // ignore
-    }
-  };
-
-  const submitCounterPos = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSaving(true);
-    setBanner(null);
-    try {
-      const res = await apiFetch("/counter-sales/sell", {
-        method: "POST",
-        idempotencyKey: `pos-${Date.now()}`,
-        body: JSON.stringify({
-          shift_id: posForm.shift_id,
-          trip_id: posForm.trip_id,
-          from_call_id: posForm.from_call_id,
-          to_call_id: posForm.to_call_id,
-          selections: [{ seat_id: posForm.seat_id }],
-          travelers: [{ name_display: posForm.traveler_name || "Walk-in Passenger", category: "ADULT" }],
-          contact: posForm.contact_phone
-            ? { contact_value: posForm.contact_phone, channel: "sms", purpose: "service" }
-            : undefined,
-        }),
-      });
-      setPosOpen(false);
-      setBanner({
-        tone: "success",
-        text: `${tr("Cash sale confirmed")} · PNR: ${res.booking?.pnr || ""}`,
-      });
-      loadData();
-    } catch (err: any) {
-      setBanner({ tone: "danger", text: err?.message || "Counter sale failed" });
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  // Gate Scanner Loader & Submit (API-BRD-014)
-  const openGateScanner = async () => {
-    setGateOpen(true);
-    setGateOutcome(null);
-    try {
-      const [devRes, scRes] = await Promise.all([
-        apiFetch("/device-assignments?page_size=50"),
-        apiFetch("/stop-calls?page_size=100"),
-      ]);
-      // A crew member boards with their own scanner; the server rejects anyone else's (FR-097)
-      const devs = (devRes.items || []).filter(
-        (d: any) =>
-          !d.revoked &&
-          new Date(d.expires_at).getTime() > Date.now() &&
-          (user?.role_code !== "CREW" || d.staff_id === user?.id)
-      );
-      const calls = scRes.items || [];
-      setGateDevices(devs);
-      setGateCalls(calls);
-      setGateForm((prev) => ({
-        ...prev,
-        device_assignment_id: devs[0]?.id || "",
-        trip_id: devs[0]?.trip_id || "",
-        call_id: calls[0]?.id || "",
-      }));
-    } catch {
-      // ignore
-    }
-  };
-
-  const submitGateScan = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSaving(true);
-    setGateOutcome(null);
-    try {
-      const res = await apiFetch("/scans/board", {
-        method: "POST",
-        idempotencyKey: `scan-${Date.now()}`,
-        body: JSON.stringify({
-          device_assignment_id: gateForm.device_assignment_id,
-          trip_id: gateForm.trip_id,
-          call_id: gateForm.call_id,
-          opaque_credential: gateForm.opaque_credential.trim(),
-        }),
-      });
-      setGateOutcome(res);
-      loadData();
-    } catch (err: any) {
-      setGateOutcome({ accepted: false, reason: err?.code || "DENIED", message: err?.message });
-    } finally {
-      setSaving(false);
-    }
-  };
-
   if (!meta) {
     return (
       <Section title="Unknown Operational Screen">
@@ -399,14 +308,14 @@ export default function OpsResourcePage() {
             </Button>
 
             {slug === "counter-sales" && can("BKG", "manage") && (
-              <Button variant="primary" size="sm" onClick={openCounterPos}>
+              <Button variant="primary" size="sm" onClick={() => router.push("/counter")}>
                 <Wallet className="h-3.5 w-3.5" />
                 {tr("Sell Cash Ticket")}
               </Button>
             )}
 
             {slug === "scans" && can("BRD", "manage") && (
-              <Button variant="primary" size="sm" onClick={openGateScanner}>
+              <Button variant="primary" size="sm" onClick={() => router.push("/boarding")}>
                 <QrCode className="h-3.5 w-3.5" />
                 {tr("Board Passenger Scan")}
               </Button>
@@ -425,17 +334,17 @@ export default function OpsResourcePage() {
                 size="sm"
                 onClick={async () => {
                   setManifestModalOpen(true);
-                  const [trRes, scRes] = await Promise.all([
-                    apiFetch("/trips?page_size=50"),
-                    apiFetch("/stop-calls?page_size=100"),
-                  ]);
-                  setManifestTrips(trRes.items || []);
-                  setManifestCalls(scRes.items || []);
-                  setManifestForm({
-                    trip_id: trRes.items?.[0]?.id || "",
-                    call_id: scRes.items?.[0]?.id || "",
-                    offline_mode: false,
-                  });
+                  try {
+                    const ref = await fetchDeskReference();
+                    const names = Object.fromEntries(ref.stations.map((s) => [s.id, s.display_name]));
+                    setManifestTrips(ref.trips);
+                    setManifestCalls(
+                      ref.stop_calls.filter((c) => c.pickup).map((c) => ({ ...c, name: names[c.station_id] }))
+                    );
+                    setManifestForm({ trip_id: ref.trips[0]?.id || "", call_id: "", offline_mode: false });
+                  } catch (err: any) {
+                    setBanner({ tone: "danger", text: err?.message || "Failed to load records" });
+                  }
                 }}
               >
                 <Plus className="h-3.5 w-3.5" />
@@ -520,47 +429,9 @@ export default function OpsResourcePage() {
                 items.map((row) => (
                   <tr key={row.id} className="transition-colors hover:bg-card-hover">
                     {meta.columns.map((col) => {
-                      const val = row[col.key];
-                      if (col.kind === "badge") {
-                        return (
-                          <td key={col.key} className="px-4 py-3">
-                            <Badge tone={statusToTone(String(val || ""))} dot>
-                              {trStatus(String(val ?? "—"))}
-                            </Badge>
-                          </td>
-                        );
-                      }
-                      if (col.kind === "bool") {
-                        return (
-                          <td key={col.key} className="px-4 py-3">
-                            <Badge tone={val ? "success" : "neutral"}>{val ? "Yes" : "No"}</Badge>
-                          </td>
-                        );
-                      }
-                      if (col.kind === "money") {
-                        return (
-                          <td key={col.key} className="px-4 py-3 text-right font-semibold tabular-nums">
-                            {formatMoney(val, row.currency || "USD")}
-                          </td>
-                        );
-                      }
-                      if (col.kind === "code") {
-                        return (
-                          <td key={col.key} className="px-4 py-3 font-mono text-xs font-semibold text-primary">
-                            {val ? String(val).slice(0, 22) : "—"}
-                          </td>
-                        );
-                      }
-                      if (col.kind === "date") {
-                        return (
-                          <td key={col.key} className="px-4 py-3 text-xs text-muted-fg tabular-nums">
-                            {val ? new Date(val).toLocaleString() : "—"}
-                          </td>
-                        );
-                      }
                       return (
-                        <td key={col.key} className="khmer-safe px-4 py-3 text-xs text-foreground">
-                          {val !== null && val !== undefined && val !== "" ? String(val) : "—"}
+                        <td key={col.key} className={`px-4 py-3 text-foreground ${col.kind === "money" ? "text-right" : ""}`}>
+                          <RecordValue name={col.key} value={row[col.key]} row={row} kind={col.kind} labels={labels} />
                         </td>
                       );
                     })}
@@ -592,6 +463,7 @@ export default function OpsResourcePage() {
                                 }
                               }}
                             >
+                              {actionIcon(act.id)}
                               {tr(act.label)}
                             </Button>
                           ))}
@@ -601,7 +473,7 @@ export default function OpsResourcePage() {
                           onClick={() => router.push(`/ops/${meta.slug}/${row.id}`)}
                         >
                           <Eye className="h-3.5 w-3.5" />
-                          {tr("Inspect")}
+                          {tr("View")}
                         </Button>
                       </div>
                     </td>
@@ -627,8 +499,9 @@ export default function OpsResourcePage() {
       <Modal
         open={createOpen}
         onClose={() => setCreateOpen(false)}
-        title={`Create ${tr(meta.title)}`}
-        subtitle={tr(meta.subtitle)}
+        title={`${tr("Create New")} · ${tr(meta.title)}`}
+        subtitle={meta.subtitle}
+        size={meta.fields.some((f) => f.type === "import-rows") ? "lg" : "md"}
         footer={
           <>
             <Button variant="outline" onClick={() => setCreateOpen(false)}>
@@ -641,6 +514,14 @@ export default function OpsResourcePage() {
         }
       >
         <form onSubmit={handleCreateSubmit} className="space-y-4">
+          {formError && (
+            <p
+              role="alert"
+              className="khmer-safe rounded-lg border border-danger/25 bg-danger-soft px-3 py-2 text-xs font-medium text-danger"
+            >
+              {formError}
+            </p>
+          )}
           {meta.fields.map((f: OpsFieldSpec) => (
             <div key={f.name}>
               {f.type === "boolean" ? (
@@ -652,26 +533,27 @@ export default function OpsResourcePage() {
               ) : (
                 <>
                   <FieldLabel required={f.required}>{f.label}</FieldLabel>
-                  {f.type === "select" ? (
-                    <Select
-                      value={String(formValues[f.name] || "")}
-                      onChange={(v) => setFormValues((prev) => ({ ...prev, [f.name]: v }))}
-                      options={f.options || []}
-                    />
-                  ) : f.type === "relation" ? (
-                    <Select
-                      searchable
-                      value={String(formValues[f.name] || "")}
-                      onChange={(v) => setFormValues((prev) => ({ ...prev, [f.name]: v }))}
-                      options={relationOptions[f.name] || []}
+                  {f.type === "import-rows" ? (
+                    <ImportRowsEditor
+                      key={formValues.import_kind}
+                      kind={formValues.import_kind || "routes"}
+                      rows={formValues[f.name] || []}
+                      onChange={(rows) => setFormValues((prev) => ({ ...prev, [f.name]: rows }))}
                     />
                   ) : (
-                    <Input
-                      type={f.type === "number" ? "number" : f.type === "date" ? "date" : f.type === "datetime" ? "datetime-local" : "text"}
-                      required={f.required}
-                      value={String(formValues[f.name] ?? "")}
-                      onChange={(e) => setFormValues((prev) => ({ ...prev, [f.name]: e.target.value }))}
-                      placeholder={f.placeholder}
+                    <FieldControl
+                      field={f}
+                      value={formValues[f.name]}
+                      onChange={(v) =>
+                        setFormValues((prev) => ({
+                          ...prev,
+                          // Rows and stops belong to what was picked before them
+                          ...(f.name === "import_kind" ? { source_rows: [] } : {}),
+                          ...(f.name === "route_id" || f.name === "trip_id" ? clearedDependents(meta.fields) : {}),
+                          [f.name]: v,
+                        }))
+                      }
+                      relationOptions={relationOptions(f)}
                     />
                   )}
                 </>
@@ -686,7 +568,7 @@ export default function OpsResourcePage() {
         open={Boolean(activeAction)}
         onClose={() => setActiveAction(null)}
         title={activeAction ? activeAction.action.label : "Confirm Action"}
-        subtitle="Provide mandatory audit reason or reference"
+        subtitle="This is kept in the audit history"
         size="sm"
         footer={
           <>
@@ -695,7 +577,7 @@ export default function OpsResourcePage() {
             </Button>
             <Button
               variant="primary"
-              disabled={saving}
+              disabled={saving || !actionInput.trim()}
               onClick={() =>
                 activeAction && triggerRowAction(activeAction.action, activeAction.row, actionInput)
               }
@@ -708,199 +590,22 @@ export default function OpsResourcePage() {
         {activeAction && (
           <div>
             <FieldLabel required>
-              {activeAction.action.promptField?.label || "Audit Reason"}
+              {activeAction.action.promptField?.label || "Reason"}
             </FieldLabel>
-            <Input
-              autoFocus
+            <FieldControl
+              field={{
+                name: "answer",
+                label: activeAction.action.promptField?.label || "Reason",
+                type: activeAction.action.promptField?.type || "text",
+                suggestions: activeAction.action.reasons,
+                placeholder: activeAction.action.promptField?.placeholder || "Enter reason...",
+                min: 0,
+              }}
               value={actionInput}
-              onChange={(e) => setActionInput(e.target.value)}
-              placeholder={activeAction.action.promptField?.placeholder || "Enter reason..."}
+              onChange={setActionInput}
             />
           </div>
         )}
-      </Modal>
-
-      {/* Assisted Station Counter Cash Sale POS Modal (WF-05, API-BKG-012) */}
-      <Modal
-        open={posOpen}
-        onClose={() => setPosOpen(false)}
-        title="Assisted Station Counter Cash Sale"
-        subtitle="Shared live seat-leg inventory with instant cash drawer posting"
-        footer={
-          <>
-            <Button variant="outline" onClick={() => setPosOpen(false)}>
-              {tr("Cancel")}
-            </Button>
-            <Button variant="primary" disabled={saving || !posForm.shift_id || !posForm.seat_id} onClick={submitCounterPos}>
-              {saving ? tr("Posting Cash...") : tr("Collect Cash & Issue Ticket")}
-            </Button>
-          </>
-        }
-      >
-        <form onSubmit={submitCounterPos} className="space-y-4">
-          <div>
-            <FieldLabel required>Open Cash Shift Drawer</FieldLabel>
-            <Select
-              value={posForm.shift_id}
-              onChange={(v) => setPosForm((p) => ({ ...p, shift_id: v }))}
-              options={posShifts.map((s) => ({
-                value: s.id,
-                label: `${s.doc_number} · ${s.till_code} (${s.currency})`,
-              }))}
-            />
-          </div>
-          <div>
-            <FieldLabel required>Published Departure</FieldLabel>
-            <Select
-              value={posForm.trip_id}
-              onChange={(v) => {
-                const trObj = posTrips.find((t) => t.id === v);
-                if (trObj) loadPosTripDetails(trObj, posForm.shift_id);
-              }}
-              options={posTrips.map((t) => ({
-                value: t.id,
-                label: `${t.service_code} · ${t.service_date}`,
-              }))}
-            />
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <FieldLabel required>Origin Stop</FieldLabel>
-              <Select
-                value={posForm.from_call_id}
-                onChange={(v) => setPosForm((p) => ({ ...p, from_call_id: v }))}
-                options={posCalls.filter((c) => c.pickup).map((c) => ({ value: c.id, label: `Stop #${c.ordinal}` }))}
-              />
-            </div>
-            <div>
-              <FieldLabel required>Destination Stop</FieldLabel>
-              <Select
-                value={posForm.to_call_id}
-                onChange={(v) => setPosForm((p) => ({ ...p, to_call_id: v }))}
-                options={posCalls.filter((c) => c.dropoff).map((c) => ({ value: c.id, label: `Stop #${c.ordinal}` }))}
-              />
-            </div>
-          </div>
-          <div>
-            <FieldLabel required>Available Seat</FieldLabel>
-            <Select
-              searchable
-              value={posForm.seat_id}
-              onChange={(v) => setPosForm((p) => ({ ...p, seat_id: v }))}
-              options={posSeats.map((s) => ({
-                value: s.seat_id,
-                label: `${s.seat_label} (${s.seat_class})`,
-              }))}
-            />
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <FieldLabel required>Traveler Name (Khmer / Latin)</FieldLabel>
-              <Input
-                required
-                value={posForm.traveler_name}
-                onChange={(e) => setPosForm((p) => ({ ...p, traveler_name: e.target.value }))}
-                placeholder="សុខ ដារ៉ា / Sok Dara"
-              />
-            </div>
-            <div>
-              <FieldLabel>Contact Phone</FieldLabel>
-              <Input
-                value={posForm.contact_phone}
-                onChange={(e) => setPosForm((p) => ({ ...p, contact_phone: e.target.value }))}
-                placeholder="+85512887766"
-              />
-            </div>
-          </div>
-        </form>
-      </Modal>
-
-      {/* Connected Gate Boarding Scanner Modal (WF-08, API-BRD-014, NFR-20) */}
-      <Modal
-        open={gateOpen}
-        onClose={() => setGateOpen(false)}
-        title="Connected Gate Boarding Scanner"
-        subtitle="Live barcode and QR gate verification ready for handheld scanners"
-        footer={
-          <>
-            <Button variant="outline" onClick={() => setGateOpen(false)}>
-              {tr("Close")}
-            </Button>
-            <Button variant="primary" disabled={saving || !gateForm.opaque_credential} onClick={submitGateScan}>
-              <QrCode className="h-4 w-4" />
-              {tr("Verify & Board")}
-            </Button>
-          </>
-        }
-      >
-        <form onSubmit={submitGateScan} className="space-y-4">
-          <div>
-            <FieldLabel required>Assigned Scanner Device</FieldLabel>
-            <Select
-              value={gateForm.device_assignment_id}
-              onChange={(v) => {
-                const d = gateDevices.find((x) => x.id === v);
-                setGateForm((p) => ({ ...p, device_assignment_id: v, trip_id: d?.trip_id || p.trip_id }));
-              }}
-              options={gateDevices.map((d) => ({
-                value: d.id,
-                label: `${d.device_code} (Trip ${String(d.trip_id).slice(0, 8)})`,
-              }))}
-            />
-          </div>
-          <div>
-            <FieldLabel required>Authorized Pickup Stop Occurrence</FieldLabel>
-            <Select
-              value={gateForm.call_id}
-              onChange={(v) => setGateForm((p) => ({ ...p, call_id: v }))}
-              options={gateCalls.map((c) => ({
-                value: c.id,
-                label: `Ordinal #${c.ordinal} (${String(c.id).slice(0, 8)})`,
-              }))}
-            />
-          </div>
-          <div>
-            <FieldLabel required>Opaque Boarding QR Credential</FieldLabel>
-            <Input
-              data-scanner-allow="true"
-              value={gateForm.opaque_credential}
-              onChange={(e) => setGateForm((p) => ({ ...p, opaque_credential: e.target.value }))}
-              placeholder="OBRS1...."
-            />
-          </div>
-
-          {/* Section 14.1 & NFR-20: Large Gate Boarding Outcome Display */}
-          {gateOutcome && (
-            <div
-              className={`rounded-2xl border-2 p-5 text-center ${
-                gateOutcome.accepted
-                  ? "border-success bg-success-soft text-success"
-                  : "border-danger bg-danger-soft text-danger"
-              }`}
-            >
-              <div className="mb-1 flex items-center justify-center gap-2 text-2xl font-black tracking-wide">
-                {gateOutcome.accepted ? (
-                  <>
-                    <CheckCircle2 className="h-7 w-7" />
-                    <span>{tr("BOARDING ACCEPTED")}</span>
-                  </>
-                ) : (
-                  <>
-                    <XCircle className="h-7 w-7" />
-                    <span>{gateOutcome.reason || tr("SCAN DENIED")}</span>
-                  </>
-                )}
-              </div>
-              {gateOutcome.accepted ? (
-                <p className="khmer-safe text-sm font-bold">
-                  {tr("Seat")}: {gateOutcome.seat_label} · {gateOutcome.traveler_name}
-                </p>
-              ) : (
-                <p className="khmer-safe text-xs font-semibold">{gateOutcome.message || gateOutcome.reason}</p>
-              )}
-            </div>
-          )}
-        </form>
       </Modal>
 
       {/* Open Cash Shift Modal (API-FIN-006) */}
@@ -991,7 +696,7 @@ export default function OpsResourcePage() {
             </Button>
             <Button
               variant="primary"
-              disabled={saving}
+              disabled={saving || !manifestForm.trip_id || !manifestForm.call_id}
               onClick={async () => {
                 setSaving(true);
                 try {
@@ -1019,7 +724,7 @@ export default function OpsResourcePage() {
             <FieldLabel required>Departure Trip</FieldLabel>
             <Select
               value={manifestForm.trip_id}
-              onChange={(v) => setManifestForm((p) => ({ ...p, trip_id: v }))}
+              onChange={(v) => setManifestForm((p) => ({ ...p, trip_id: v, call_id: "" }))}
               options={manifestTrips.map((t) => ({ value: t.id, label: `${t.service_code} · ${t.service_date}` }))}
             />
           </div>
@@ -1028,7 +733,9 @@ export default function OpsResourcePage() {
             <Select
               value={manifestForm.call_id}
               onChange={(v) => setManifestForm((p) => ({ ...p, call_id: v }))}
-              options={manifestCalls.map((c) => ({ value: c.id, label: `Stop #${c.ordinal} (${String(c.id).slice(0, 8)})` }))}
+              options={manifestCalls
+                .filter((c) => c.route_id === manifestTrips.find((t) => t.id === manifestForm.trip_id)?.route_id)
+                .map((c) => ({ value: c.id, label: `${c.ordinal}. ${c.name}` }))}
             />
           </div>
           <PillSwitch

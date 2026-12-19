@@ -35,7 +35,7 @@ import {
   statusToTone,
   TableEmpty,
 } from "@/components/ui";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, fetchAll } from "@/lib/api";
 
 type PlannerTab = "routes" | "layouts" | "calendars" | "timetable";
 
@@ -158,10 +158,10 @@ export default function ServicePlannerStudioPage() {
       const [stRes, rtRes, scRes, distRes, layRes, seatRes, vehRes, calRes, trpRes] = await Promise.all([
         apiFetch("/stations?page=1&page_size=200").catch(() => ({ items: [] })),
         apiFetch("/routes?page=1&page_size=200").catch(() => ({ items: [] })),
-        apiFetch("/stop-calls?page=1&page_size=500").catch(() => ({ items: [] })),
-        apiFetch("/distances?page=1&page_size=500").catch(() => ({ items: [] })),
+        fetchAll("/stop-calls").catch(() => []),
+        fetchAll("/distances").catch(() => []),
         apiFetch("/layouts?page=1&page_size=100").catch(() => ({ items: [] })),
-        apiFetch("/seats?page=1&page_size=1000").catch(() => ({ items: [] })),
+        fetchAll("/seats").catch(() => []),
         apiFetch("/vehicles?page=1&page_size=200").catch(() => ({ items: [] })),
         apiFetch("/calendars?page=1&page_size=200").catch(() => ({ items: [] })),
         apiFetch("/trips?page=1&page_size=200&sort=-service_date").catch(() => ({ items: [] })),
@@ -173,10 +173,10 @@ export default function ServicePlannerStudioPage() {
 
       setStations(stItems);
       setRoutes(rtItems);
-      setStopCalls(scRes.items || []);
-      setDistances(distRes.items || []);
+      setStopCalls(scRes);
+      setDistances(distRes);
       setLayouts(layItems);
-      setSeats(seatRes.items || []);
+      setSeats(seatRes);
       setVehicles(vehItems);
       setCalendars(calRes.items || []);
       setTrips(trpRes.items || []);

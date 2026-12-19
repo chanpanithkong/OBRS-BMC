@@ -30,7 +30,7 @@ import {
   statusToTone,
   TableEmpty,
 } from "@/components/ui";
-import { apiFetch, formatDualMoney, formatMoney } from "@/lib/api";
+import { apiFetch, fetchDeskReference, formatDualMoney, formatMoney } from "@/lib/api";
 
 export default function CounterPosDeskPage() {
   const router = useRouter();
@@ -44,6 +44,7 @@ export default function CounterPosDeskPage() {
   const [shifts, setShifts] = useState<any[]>([]);
   const [trips, setTrips] = useState<any[]>([]);
   const [routes, setRoutes] = useState<any[]>([]);
+  const [stopCalls, setStopCalls] = useState<any[]>([]);
   const [recentSales, setRecentSales] = useState<any[]>([]);
 
   // Active POS selection
@@ -73,14 +74,17 @@ export default function CounterPosDeskPage() {
   const loadBase = useCallback(async () => {
     setLoading(true);
     try {
-      const [shfRes, trpRes, rtRes, csRes] = await Promise.all([
+      const [shfRes, ref, rtRes, csRes] = await Promise.all([
         apiFetch("/shifts?page=1&page_size=50&sort=-created_at").catch(() => ({ items: [] })),
-        apiFetch("/trips?page=1&page_size=120&sort=service_date").catch(() => ({ items: [] })),
+        fetchDeskReference().catch(() => ({ stations: [], routes: [], stop_calls: [], trips: [] })),
         apiFetch("/routes?page=1&page_size=100").catch(() => ({ items: [] })),
         apiFetch("/counter-sales?page=1&page_size=20&sort=-created_at").catch(() => ({ items: [] })),
       ]);
       const shfItems = shfRes.items || [];
-      const trpItems = (trpRes.items || []).filter((t: any) => t.status === "published");
+      const trpItems = ref.trips.filter(
+        (t) => t.status === "published" && new Date(t.scheduled_end).getTime() > Date.now()
+      );
+      setStopCalls(ref.stop_calls);
       setShifts(shfItems);
       setTrips(trpItems);
       setRoutes(rtRes.items || []);
@@ -100,12 +104,14 @@ export default function CounterPosDeskPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authenticated, principalType]);
 
-  const loadAvailability = useCallback(async (tripId: string) => {
+  const loadAvailability = useCallback(async (tripId: string, fromId = "", toId = "") => {
     if (!tripId) return;
     setLoadingAvail(true);
     setSelectedSeatIds([]);
     try {
-      const av = await apiFetch(`/trips/${tripId}/availability`);
+      const av = await apiFetch(
+        `/trips/${tripId}/availability${fromId && toId ? `?from_call_id=${fromId}&to_call_id=${toId}` : ""}`
+      );
       setAvailability(av);
     } catch {
       setAvailability(null);
@@ -244,7 +250,7 @@ export default function CounterPosDeskPage() {
       setSelectedSeatIds([]);
       setTravelerNames([""]);
       setPromoCode("");
-      await Promise.all([loadBase(), loadAvailability(selectedTripId)]);
+      await Promise.all([loadBase(), loadAvailability(selectedTripId, availability.from_call_id, availability.to_call_id)]);
       setBanner({
         tone: "success",
         text: `${tr("Counter ticket issued")} · PNR: ${res.booking?.pnr || res.pnr || ""}`,
@@ -297,6 +303,10 @@ export default function CounterPosDeskPage() {
     };
   });
 
+  const selectedRouteId = trips.find((t) => t.id === selectedTripId)?.route_id;
+  const tripStops = stopCalls.filter((c) => c.route_id === selectedRouteId).sort((a, b) => a.ordinal - b.ordinal);
+  const stopById = Object.fromEntries(tripStops.map((c) => [c.id, c]));
+  const stopOption = (c: any) => ({ value: c.id, label: stationById[c.station_id]?.display_name || `#${c.ordinal}` });
   const openShiftStation = openShift ? stationById[openShift.station_id] : null;
   const freeSeatCount = (availability?.seat_list || []).filter((s: any) => s.selectable).length;
 
@@ -394,6 +404,30 @@ export default function CounterPosDeskPage() {
                 options={tripOptions.length > 0 ? tripOptions : [{ value: "", label: tr("No published trips") }]}
                 searchable
               />
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <FieldLabel required>From</FieldLabel>
+                <Select
+                  value={availability?.from_call_id || ""}
+                  onChange={(v) => {
+                    const after = tripStops.filter((c) => c.dropoff && c.ordinal > (stopById[v]?.ordinal || 0));
+                    const keep = after.some((c) => c.id === availability?.to_call_id);
+                    loadAvailability(selectedTripId, v, keep ? availability?.to_call_id : after[after.length - 1]?.id);
+                  }}
+                  options={tripStops.slice(0, -1).filter((c) => c.pickup).map(stopOption)}
+                />
+              </div>
+              <div>
+                <FieldLabel required>To</FieldLabel>
+                <Select
+                  value={availability?.to_call_id || ""}
+                  onChange={(v) => loadAvailability(selectedTripId, availability?.from_call_id, v)}
+                  options={tripStops
+                    .filter((c) => c.dropoff && c.ordinal > (stopById[availability?.from_call_id]?.ordinal || 0))
+                    .map(stopOption)}
+                />
+              </div>
             </div>
 
             {loadingAvail ? (

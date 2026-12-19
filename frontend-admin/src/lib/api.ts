@@ -96,6 +96,22 @@ export async function apiFetch<T = any>(
   return (await res.json()) as T;
 }
 
+/** Every record of a list. The API returns at most 200 per request, so larger lists are read page by page. */
+export async function fetchAll<T = any>(path: string, maxPages = 10): Promise<T[]> {
+  const join = path.includes("?") ? "&" : "?";
+  const first = await apiFetch(`${path}${join}page=1&page_size=200`);
+  const pages = Math.min(Math.ceil((first.total || 0) / 200), maxPages);
+  const rest = await Promise.all(
+    Array.from({ length: Math.max(pages - 1, 0) }, (_, i) => apiFetch(`${path}${join}page=${i + 2}&page_size=200`))
+  );
+  return [first, ...rest].flatMap((r) => r.items || []);
+}
+
+/** Stations, routes, stops and current departures: the timetable facts any staff desk may read. */
+export async function fetchDeskReference(): Promise<{ stations: any[]; routes: any[]; stop_calls: any[]; trips: any[] }> {
+  return apiFetch("/desk-reference");
+}
+
 export async function downloadFile(path: string, filename: string): Promise<void> {
   const url = path.startsWith("/api/") || path.startsWith("http") ? path : `/api/v1${path.startsWith("/") ? "" : "/"}${path}`;
   const headers = new Headers();

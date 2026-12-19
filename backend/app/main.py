@@ -17,6 +17,7 @@ from app.api.v1 import (
     changes_boarding_ops,
     finance_audit_system,
     network_schedule_fares,
+    record_labels,
     resource_factory,
     sales_payments_tickets,
 )
@@ -174,4 +175,5 @@ app.include_router(network_schedule_fares.router, prefix=settings.API_V1_STR, ta
 app.include_router(sales_payments_tickets.router, prefix=settings.API_V1_STR, tags=["M08-M10 Bookings, Payments & Tickets"])
 app.include_router(changes_boarding_ops.router, prefix=settings.API_V1_STR, tags=["M11-M13 Changes, Boarding & Ops"])
 app.include_router(finance_audit_system.router, prefix=settings.API_V1_STR, tags=["M14-M15 Finance, Audit, Reports & System"])
+app.include_router(record_labels.router, prefix=settings.API_V1_STR, tags=["Staff Console Helpers"])
 app.include_router(resource_factory.build_srs_resource_router(), prefix=settings.API_V1_STR, tags=["SRS 60 Resources"])

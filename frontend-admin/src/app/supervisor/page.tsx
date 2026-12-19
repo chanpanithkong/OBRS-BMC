@@ -21,6 +21,7 @@ import {
   Wallet,
 } from "lucide-react";
 import { useAuth } from "@/components/auth-provider";
+import { ChoiceInput } from "@/components/choice-input";
 import {
   Badge,
   Button,
@@ -34,7 +35,7 @@ import {
   statusToTone,
   TableEmpty,
 } from "@/components/ui";
-import { apiFetch, formatDualMoney, formatMoney } from "@/lib/api";
+import { apiFetch, fetchDeskReference, formatDualMoney, formatMoney } from "@/lib/api";
 
 type SupTab = "tills" | "disruptions" | "approvals" | "boarding";
 
@@ -80,9 +81,9 @@ export default function StationSupervisorDeskPage() {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [stRes, trpRes, vehRes, shfRes, clsRes, incRes, swpRes, reacRes, rfdRes, manRes, brdRes] =
+      const [ref, trpRes, vehRes, shfRes, clsRes, incRes, swpRes, reacRes, rfdRes, manRes, brdRes] =
         await Promise.all([
-          apiFetch("/stations?page=1&page_size=200").catch(() => ({ items: [] })),
+          fetchDeskReference().catch(() => ({ stations: [], routes: [], stop_calls: [], trips: [] })),
           apiFetch("/trips?page=1&page_size=200&sort=-service_date").catch(() => ({ items: [] })),
           apiFetch("/vehicles?page=1&page_size=200").catch(() => ({ items: [] })),
           apiFetch("/shifts?page=1&page_size=100&sort=-created_at").catch(() => ({ items: [] })),
@@ -95,11 +96,13 @@ export default function StationSupervisorDeskPage() {
           apiFetch("/boarding-events?page=1&page_size=100&sort=-created_at").catch(() => ({ items: [] })),
         ]);
 
-      const trpItems = trpRes.items || [];
+      // Current departures first; older ones are kept only to name past incidents and manifests
+      const currentIds = new Set(ref.trips.map((t) => t.id));
+      const trpItems = [...ref.trips, ...(trpRes.items || []).filter((t: any) => !currentIds.has(t.id))];
       const vehItems = vehRes.items || [];
       const manItems = manRes.items || [];
 
-      setStations(stRes.items || []);
+      setStations(ref.stations);
       setTrips(trpItems);
       setVehicles(vehItems);
       setShifts(shfRes.items || []);
@@ -292,7 +295,7 @@ export default function StationSupervisorDeskPage() {
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
               {tr("Refresh")}
             </Button>
-            <Button variant="secondary" size="sm" onClick={() => router.push("/ops/scans")}>
+            <Button variant="secondary" size="sm" onClick={() => router.push("/boarding")}>
               <QrCode className="h-3.5 w-3.5" />
               {tr("Gate Scanner")}
             </Button>
@@ -773,18 +776,22 @@ export default function StationSupervisorDeskPage() {
         <form onSubmit={handleReviewVariance} className="space-y-4">
           <div>
             <FieldLabel required>Disposition Note</FieldLabel>
-            <Input
-              required
+            <ChoiceInput
+              allowOther
               value={reviewNote}
-              onChange={(e) => setReviewNote(e.target.value)}
-              placeholder="Verified against signed till sheet"
+              onChange={setReviewNote}
+              options={[
+                "Variance verified against physical till slip.",
+                "Counting mistake corrected",
+                "Wrong change given to passenger",
+              ].map((v) => ({ value: v, label: v }))}
             />
           </div>
           <div className="flex justify-end gap-2">
             <Button type="button" variant="outline" onClick={() => setReviewModal(null)}>
               {tr("Cancel")}
             </Button>
-            <Button type="submit" variant="primary" disabled={busy}>
+            <Button type="submit" variant="primary" disabled={busy || !reviewNote.trim()}>
               {tr("Approve & Sign Off")}
             </Button>
           </div>
@@ -810,10 +817,10 @@ export default function StationSupervisorDeskPage() {
                 value={incidentForm.incident_type}
                 onChange={(v) => setIncidentForm((p) => ({ ...p, incident_type: v }))}
                 options={[
-                  { value: "DELAY", label: "DELAY" },
-                  { value: "VEHICLE_SWAP", label: "VEHICLE_SWAP" },
-                  { value: "SEAT_BLOCK", label: "SEAT_BLOCK" },
-                  { value: "CANCELLATION", label: "CANCELLATION" },
+                  { value: "DELAY", label: "Delay" },
+                  { value: "VEHICLE_SWAP", label: "Vehicle swap" },
+                  { value: "SEAT_BLOCK", label: "Seat block" },
+                  { value: "CANCELLATION", label: "Cancellation" },
                 ]}
               />
             </div>
@@ -829,18 +836,19 @@ export default function StationSupervisorDeskPage() {
           </div>
           <div>
             <FieldLabel required>Passenger Notice / Operational Note</FieldLabel>
-            <Input
-              required
+            <ChoiceInput
+              allowOther
               value={incidentForm.note}
-              onChange={(e) => setIncidentForm((p) => ({ ...p, note: e.target.value }))}
+              onChange={(v) => setIncidentForm((p) => ({ ...p, note: v }))}
               placeholder="20-minute delay due to traffic on National Road 6"
+              options={["Heavy rain", "Traffic", "Road works", "Vehicle breakdown"].map((v) => ({ value: v, label: v }))}
             />
           </div>
           <div className="flex justify-end gap-2">
             <Button type="button" variant="outline" onClick={() => setIncidentModal(false)}>
               {tr("Cancel")}
             </Button>
-            <Button type="submit" variant="primary" disabled={busy}>
+            <Button type="submit" variant="primary" disabled={busy || !incidentForm.note.trim()}>
               <Megaphone className="h-4 w-4" />
               {tr("Log & Announce")}
             </Button>

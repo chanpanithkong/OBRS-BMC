@@ -170,7 +170,7 @@ export default function DashboardPage() {
               ))}
             </div>
 
-            <Link href="/ops/counter-sales" className="inline-flex">
+            <Link href="/counter" className="inline-flex">
               <Button
                 variant="primary"
                 size="sm"
@@ -182,7 +182,7 @@ export default function DashboardPage() {
                 {tr("Counter Cash Sale")}
               </Button>
             </Link>
-            <Link href="/ops/scans" className="inline-flex">
+            <Link href="/boarding" className="inline-flex">
               <Button
                 variant="outline"
                 size="sm"

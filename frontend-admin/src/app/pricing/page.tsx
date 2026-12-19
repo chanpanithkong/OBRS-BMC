@@ -25,7 +25,7 @@ import {
   StatCard,
   TableEmpty,
 } from "@/components/ui";
-import { apiFetch, formatDualMoney, formatMoney } from "@/lib/api";
+import { apiFetch, fetchAll, fetchDeskReference, formatDualMoney, formatMoney } from "@/lib/api";
 
 type PricingTab = "fares" | "promos" | "fees" | "taxes";
 
@@ -93,23 +93,21 @@ export default function PricingStudioPage() {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [stRes, rtRes, scRes, frRes, prRes, feeRes, taxRes] = await Promise.all([
-        apiFetch("/stations?page=1&page_size=200").catch(() => ({ items: [] })),
-        apiFetch("/routes?page=1&page_size=200").catch(() => ({ items: [] })),
-        apiFetch("/stop-calls?page=1&page_size=500").catch(() => ({ items: [] })),
-        apiFetch("/fare-rules?page=1&page_size=500").catch(() => ({ items: [] })),
+      const [ref, frItems, prRes, feeRes, taxRes] = await Promise.all([
+        fetchDeskReference().catch(() => ({ stations: [], routes: [], stop_calls: [], trips: [] })),
+        fetchAll("/fare-rules").catch(() => []),
         apiFetch("/promotions?page=1&page_size=200").catch(() => ({ items: [] })),
         apiFetch("/fee-rules?page=1&page_size=100").catch(() => ({ items: [] })),
         apiFetch("/tax-rules").catch(() => ({ items: [] })),
       ]);
 
-      const rtItems = rtRes.items || [];
-      const scItems = scRes.items || [];
+      const rtItems = ref.routes;
+      const scItems = ref.stop_calls;
 
-      setStations(stRes.items || []);
+      setStations(ref.stations);
       setRoutes(rtItems);
       setStopCalls(scItems);
-      setFareRules(frRes.items || []);
+      setFareRules(frItems);
       setPromotions(prRes.items || []);
       setFeeRules(feeRes.items || []);
       setTaxRules(taxRes.items || []);

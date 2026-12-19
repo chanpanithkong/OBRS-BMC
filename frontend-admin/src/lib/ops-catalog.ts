@@ -1,13 +1,16 @@
 export interface OpsFieldSpec {
   name: string;
   label: string;
-  type: "text" | "number" | "boolean" | "date" | "datetime" | "select" | "relation" | "json";
+  type: "text" | "number" | "boolean" | "date" | "datetime" | "select" | "relation" | "weekdays" | "timezone" | "password" | "import-rows";
   required?: boolean;
   placeholder?: string;
   options?: { value: string; label: string }[];
   relationEndpoint?: string;
-  relationLabelKey?: string;
-  relationSecondaryKey?: string;
+  /** Common answers shown as buttons; anything else can still be typed */
+  suggestions?: string[];
+  step?: number;
+  min?: number;
+  unit?: string;
 }
 
 export interface OpsActionSpec {
@@ -18,7 +21,9 @@ export interface OpsActionSpec {
   rowLevel: boolean;
   tone?: "primary" | "secondary" | "danger";
   promptReason?: boolean;
-  promptField?: { name: string; label: string; placeholder?: string; defaultValue?: string };
+  /** Common reasons shown as buttons when promptReason is set */
+  reasons?: string[];
+  promptField?: { name: string; label: string; placeholder?: string; type?: "number" };
 }
 
 export interface OpsResourceMeta {
@@ -77,8 +82,8 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
       { name: "operator_code", label: "Operator Code", type: "text", required: true, placeholder: "PP01" },
       { name: "display_name", label: "Display Name", type: "text", required: true, placeholder: "Mekong Express" },
       { name: "display_name_km", label: "Khmer Name", type: "text", placeholder: "មេគង្គអិចប្រេស" },
-      { name: "default_zone", label: "Time Zone", type: "text", required: true, placeholder: "Asia/Phnom_Penh" },
-      { name: "exchange_rate_khr", label: "Exchange Rate (KHR per USD)", type: "number", placeholder: "4000" },
+      { name: "default_zone", label: "Time Zone", type: "timezone", required: true, placeholder: "Asia/Phnom_Penh" },
+      { name: "exchange_rate_khr", label: "Exchange Rate (KHR per USD)", type: "number", placeholder: "4000", step: 50, min: 1, unit: "KHR" },
       { name: "sales_enabled", label: "Sales Enabled", type: "boolean" },
     ],
     actions: [
@@ -125,11 +130,11 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
           { value: "SYS", label: "SYS — Scoped Service Worker" },
         ],
       },
-      { name: "password", label: "Password", type: "text", placeholder: "Obrs@2026!" },
+      { name: "password", label: "Password", type: "password", placeholder: "Obrs@2026!" },
       { name: "enabled", label: "Active", type: "boolean" },
     ],
     actions: [
-      { id: "disable", label: "Disable Account", method: "POST", pathTemplate: "/staff/{id}/disable", rowLevel: true, tone: "danger", promptReason: true },
+      { id: "disable", label: "Disable Account", method: "POST", pathTemplate: "/staff/{id}/disable", rowLevel: true, tone: "danger", promptReason: true, reasons: ["Left the company", "Security concern", "Long leave"] },
     ],
   },
   {
@@ -143,16 +148,16 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     canUpdate: true,
     hasHistory: true,
     columns: [
-      { key: "staff_id", label: "Staff ID", kind: "code" },
-      { key: "station_id", label: "Station ID", kind: "code" },
+      { key: "staff_id", label: "Staff", kind: "code" },
+      { key: "station_id", label: "Station", kind: "code" },
       { key: "scope_code", label: "Scope", kind: "badge" },
       { key: "valid_from", label: "Valid From", kind: "date" },
       { key: "valid_until", label: "Valid Until", kind: "date" },
     ],
     fields: [
-      { name: "staff_id", label: "Staff Member", type: "relation", required: true, relationEndpoint: "/staff", relationLabelKey: "email", relationSecondaryKey: "role_code" },
-      { name: "station_id", label: "Station", type: "relation", required: true, relationEndpoint: "/stations", relationLabelKey: "display_name", relationSecondaryKey: "code" },
-      { name: "scope_code", label: "Scope", type: "text", required: true, placeholder: "COUNTER_AND_GATE" },
+      { name: "staff_id", label: "Staff Member", type: "relation", required: true, relationEndpoint: "/staff" },
+      { name: "station_id", label: "Station", type: "relation", required: true, relationEndpoint: "/stations" },
+      { name: "scope_code", label: "Scope", type: "text", required: true, placeholder: "COUNTER_AND_GATE", suggestions: ["COUNTER_AND_GATE", "COUNTER", "GATE"] },
       { name: "valid_from", label: "Valid From", type: "datetime", required: true },
       { name: "valid_until", label: "Valid Until", type: "datetime", required: true },
     ],
@@ -169,8 +174,8 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     hasHistory: false,
     columns: [
       { key: "scope_code", label: "Scope", kind: "badge" },
-      { key: "staff_id", label: "Staff ID", kind: "code" },
-      { key: "passenger_id", label: "Passenger ID", kind: "code" },
+      { key: "staff_id", label: "Staff", kind: "code" },
+      { key: "passenger_id", label: "Passenger", kind: "code" },
       { key: "mfa_verified", label: "MFA Verified", kind: "bool" },
       { key: "expires_at", label: "Expires At", kind: "date" },
     ],
@@ -204,9 +209,9 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
       { name: "display_name", label: "Station Name", type: "text", required: true, placeholder: "Phnom Penh Central Terminal" },
       { name: "display_name_km", label: "Khmer Station Name", type: "text", placeholder: "ស្ថានីយ៍ភ្នំពេញ" },
       { name: "boarding_address", label: "Boarding Address", type: "text", required: true, placeholder: "Gate A, #88 Sisowath Quay" },
-      { name: "zone", label: "Time Zone", type: "text", required: true, placeholder: "Asia/Phnom_Penh" },
-      { name: "latitude", label: "Latitude", type: "number", required: true, placeholder: "11.5730" },
-      { name: "longitude", label: "Longitude", type: "number", required: true, placeholder: "104.9260" },
+      { name: "zone", label: "Time Zone", type: "timezone", required: true, placeholder: "Asia/Phnom_Penh" },
+      { name: "latitude", label: "Latitude", type: "number", required: true, placeholder: "11.5730", step: 0.01 },
+      { name: "longitude", label: "Longitude", type: "number", required: true, placeholder: "104.9260", step: 0.01 },
       { name: "retired", label: "Retired", type: "boolean" },
     ],
   },
@@ -229,7 +234,7 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     fields: [
       { name: "route_code", label: "Route Code", type: "text", required: true, placeholder: "PP03" },
       { name: "display_name", label: "Route Description", type: "text", placeholder: "Phnom Penh → Kampot" },
-      { name: "revision", label: "Revision", type: "number", required: true, placeholder: "1" },
+      { name: "revision", label: "Revision", type: "number", required: true, placeholder: "1", min: 1 },
     ],
     actions: [
       { id: "publish", label: "Publish Route", method: "POST", pathTemplate: "/routes/{id}/publish", rowLevel: true, tone: "primary" },
@@ -246,16 +251,16 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     canUpdate: true,
     hasHistory: true,
     columns: [
-      { key: "route_id", label: "Route ID", kind: "code" },
-      { key: "station_id", label: "Station ID", kind: "code" },
+      { key: "route_id", label: "Route", kind: "code" },
+      { key: "station_id", label: "Station", kind: "code" },
       { key: "ordinal", label: "Ordinal" },
       { key: "pickup", label: "Pickup Allowed", kind: "bool" },
       { key: "dropoff", label: "Dropoff Allowed", kind: "bool" },
     ],
     fields: [
-      { name: "route_id", label: "Route", type: "relation", required: true, relationEndpoint: "/routes", relationLabelKey: "route_code", relationSecondaryKey: "display_name" },
-      { name: "station_id", label: "Station", type: "relation", required: true, relationEndpoint: "/stations", relationLabelKey: "display_name", relationSecondaryKey: "code" },
-      { name: "ordinal", label: "Ordinal", type: "number", required: true, placeholder: "1" },
+      { name: "route_id", label: "Route", type: "relation", required: true, relationEndpoint: "/routes" },
+      { name: "station_id", label: "Station", type: "relation", required: true, relationEndpoint: "/stations" },
+      { name: "ordinal", label: "Ordinal", type: "number", required: true, placeholder: "1", min: 1 },
       { name: "pickup", label: "Pickup Allowed", type: "boolean" },
       { name: "dropoff", label: "Dropoff Allowed", type: "boolean" },
     ],
@@ -276,9 +281,9 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
       { key: "distance_km", label: "Distance (km)" },
     ],
     fields: [
-      { name: "start_call_id", label: "Start Call", type: "relation", required: true, relationEndpoint: "/stop-calls", relationLabelKey: "ordinal", relationSecondaryKey: "id" },
-      { name: "end_call_id", label: "End Call", type: "relation", required: true, relationEndpoint: "/stop-calls", relationLabelKey: "ordinal", relationSecondaryKey: "id" },
-      { name: "distance_km", label: "Distance (km)", type: "number", required: true, placeholder: "145.5" },
+      { name: "start_call_id", label: "Start Call", type: "relation", required: true, relationEndpoint: "/stop-calls" },
+      { name: "end_call_id", label: "End Call", type: "relation", required: true, relationEndpoint: "/stop-calls" },
+      { name: "distance_km", label: "Distance", type: "number", required: true, placeholder: "145.5", min: 0, step: 5, unit: "km" },
     ],
   },
 
@@ -302,7 +307,7 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     fields: [
       { name: "layout_code", label: "Layout Code", type: "text", required: true, placeholder: "VIP-32" },
       { name: "display_name", label: "Description", type: "text", placeholder: "32-Seat VIP Sleeper" },
-      { name: "revision", label: "Revision", type: "number", required: true, placeholder: "1" },
+      { name: "revision", label: "Revision", type: "number", required: true, placeholder: "1", min: 1 },
     ],
     actions: [
       { id: "publish", label: "Publish Layout", method: "POST", pathTemplate: "/layouts/{id}/publish", rowLevel: true, tone: "primary" },
@@ -326,11 +331,11 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
       { key: "col_no", label: "Column" },
     ],
     fields: [
-      { name: "layout_id", label: "Layout", type: "relation", required: true, relationEndpoint: "/layouts", relationLabelKey: "layout_code", relationSecondaryKey: "display_name" },
+      { name: "layout_id", label: "Layout", type: "relation", required: true, relationEndpoint: "/layouts" },
       { name: "seat_label", label: "Seat Label", type: "text", required: true, placeholder: "01A" },
-      { name: "deck", label: "Deck", type: "number", required: true, placeholder: "1" },
-      { name: "row_no", label: "Row", type: "number", required: true, placeholder: "1" },
-      { name: "col_no", label: "Column", type: "number", required: true, placeholder: "1" },
+      { name: "deck", label: "Deck", type: "number", required: true, placeholder: "1", min: 1 },
+      { name: "row_no", label: "Row", type: "number", required: true, placeholder: "1", min: 1 },
+      { name: "col_no", label: "Column", type: "number", required: true, placeholder: "1", min: 1 },
       {
         name: "seat_class",
         label: "Seat Class",
@@ -361,10 +366,10 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
       { key: "available", label: "Available", kind: "bool" },
     ],
     fields: [
-      { name: "layout_id", label: "Layout", type: "relation", required: true, relationEndpoint: "/layouts", relationLabelKey: "layout_code", relationSecondaryKey: "display_name" },
+      { name: "layout_id", label: "Layout", type: "relation", required: true, relationEndpoint: "/layouts" },
       { name: "fleet_no", label: "Fleet No", type: "text", required: true, placeholder: "V20" },
       { name: "registration", label: "Registration", type: "text", required: true, placeholder: "PP-3A-2099" },
-      { name: "capacity", label: "Capacity", type: "number", required: true, placeholder: "40" },
+      { name: "capacity", label: "Capacity", type: "number", required: true, placeholder: "40", min: 1 },
       { name: "available", label: "Available", type: "boolean" },
     ],
     actions: [
@@ -382,17 +387,17 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     canUpdate: true,
     hasHistory: true,
     columns: [
-      { key: "trip_id", label: "Trip ID", kind: "code" },
-      { key: "seat_id", label: "Seat ID", kind: "code" },
+      { key: "trip_id", label: "Trip", kind: "code" },
+      { key: "seat_id", label: "Seat", kind: "code" },
       { key: "state_code", label: "State", kind: "badge" },
       { key: "reason", label: "Reason" },
     ],
     fields: [
-      { name: "trip_id", label: "Trip", type: "relation", required: true, relationEndpoint: "/trips", relationLabelKey: "service_code", relationSecondaryKey: "service_date" },
-      { name: "seat_id", label: "Seat", type: "relation", required: true, relationEndpoint: "/seats", relationLabelKey: "seat_label", relationSecondaryKey: "seat_class" },
-      { name: "from_call_id", label: "From Stop Call", type: "relation", required: true, relationEndpoint: "/stop-calls", relationLabelKey: "ordinal", relationSecondaryKey: "id" },
-      { name: "to_call_id", label: "To Stop Call", type: "relation", required: true, relationEndpoint: "/stop-calls", relationLabelKey: "ordinal", relationSecondaryKey: "id" },
-      { name: "reason", label: "Reason", type: "text", required: true, placeholder: "Broken recliner mechanism" },
+      { name: "trip_id", label: "Trip", type: "relation", required: true, relationEndpoint: "/trips" },
+      { name: "seat_id", label: "Seat", type: "relation", required: true, relationEndpoint: "/seats" },
+      { name: "from_call_id", label: "From Stop Call", type: "relation", required: true, relationEndpoint: "/stop-calls" },
+      { name: "to_call_id", label: "To Stop Call", type: "relation", required: true, relationEndpoint: "/stop-calls" },
+      { name: "reason", label: "Reason", type: "text", required: true, placeholder: "Broken recliner mechanism", suggestions: ["Broken seat", "Reserved for staff", "Cleaning needed"] },
     ],
   },
 
@@ -408,14 +413,14 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     canUpdate: true,
     hasHistory: true,
     columns: [
-      { key: "route_id", label: "Route ID", kind: "code" },
+      { key: "route_id", label: "Route", kind: "code" },
       { key: "weekdays", label: "Operating Days", kind: "code" },
       { key: "valid_from", label: "Valid From" },
       { key: "valid_to", label: "Valid To" },
     ],
     fields: [
-      { name: "route_id", label: "Route", type: "relation", required: true, relationEndpoint: "/routes", relationLabelKey: "route_code", relationSecondaryKey: "display_name" },
-      { name: "weekdays", label: "Operating Days", type: "text", required: true, placeholder: "MON,TUE,WED,THU,FRI,SAT,SUN" },
+      { name: "route_id", label: "Route", type: "relation", required: true, relationEndpoint: "/routes" },
+      { name: "weekdays", label: "Operating Days", type: "weekdays", required: true, placeholder: "MON,TUE,WED,THU,FRI,SAT,SUN" },
       { name: "valid_from", label: "Valid From", type: "date", required: true },
       { name: "valid_to", label: "Valid To", type: "date", required: true },
     ],
@@ -434,12 +439,12 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     canUpdate: true,
     hasHistory: true,
     columns: [
-      { key: "calendar_id", label: "Calendar ID", kind: "code" },
+      { key: "calendar_id", label: "Calendar", kind: "code" },
       { key: "service_date", label: "Service Date" },
       { key: "operates", label: "Operates", kind: "bool" },
     ],
     fields: [
-      { name: "calendar_id", label: "Calendar", type: "relation", required: true, relationEndpoint: "/calendars", relationLabelKey: "weekdays", relationSecondaryKey: "valid_from" },
+      { name: "calendar_id", label: "Calendar", type: "relation", required: true, relationEndpoint: "/calendars" },
       { name: "service_date", label: "Service Date", type: "date", required: true },
       { name: "operates", label: "Operates", type: "boolean" },
     ],
@@ -464,15 +469,15 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     fields: [
       { name: "service_code", label: "Service Code", type: "text", required: true, placeholder: "T05" },
       { name: "service_date", label: "Service Date", type: "date", required: true },
-      { name: "route_id", label: "Route", type: "relation", required: true, relationEndpoint: "/routes", relationLabelKey: "route_code", relationSecondaryKey: "display_name" },
-      { name: "vehicle_id", label: "Vehicle", type: "relation", relationEndpoint: "/vehicles", relationLabelKey: "fleet_no", relationSecondaryKey: "registration" },
-      { name: "layout_id", label: "Layout", type: "relation", required: true, relationEndpoint: "/layouts", relationLabelKey: "layout_code", relationSecondaryKey: "display_name" },
+      { name: "route_id", label: "Route", type: "relation", required: true, relationEndpoint: "/routes" },
+      { name: "vehicle_id", label: "Vehicle", type: "relation", relationEndpoint: "/vehicles" },
+      { name: "layout_id", label: "Layout", type: "relation", required: true, relationEndpoint: "/layouts" },
       { name: "scheduled_start", label: "Scheduled Start", type: "datetime", required: true },
       { name: "scheduled_end", label: "Scheduled End", type: "datetime", required: true },
     ],
     actions: [
       { id: "publish", label: "Publish Trip", method: "POST", pathTemplate: "/trips/{id}/publish", rowLevel: true, tone: "primary" },
-      { id: "cancel", label: "Cancel Trip", method: "POST", pathTemplate: "/trips/{id}/cancel", rowLevel: true, tone: "danger", promptReason: true },
+      { id: "cancel", label: "Cancel Trip", method: "POST", pathTemplate: "/trips/{id}/cancel", rowLevel: true, tone: "danger", promptReason: true, reasons: ["Vehicle breakdown", "Bad weather", "Road closed", "Low demand"] },
     ],
   },
   {
@@ -486,15 +491,15 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     canUpdate: true,
     hasHistory: true,
     columns: [
-      { key: "trip_id", label: "Trip ID", kind: "code" },
+      { key: "trip_id", label: "Trip", kind: "code" },
       { key: "pickup_local_date", label: "Pickup Local Date" },
       { key: "arrival_at", label: "Arrival UTC", kind: "date" },
       { key: "departure_at", label: "Departure UTC", kind: "date" },
       { key: "revised_departure", label: "Revised Departure", kind: "date" },
     ],
     fields: [
-      { name: "trip_id", label: "Trip", type: "relation", required: true, relationEndpoint: "/trips", relationLabelKey: "service_code", relationSecondaryKey: "service_date" },
-      { name: "call_id", label: "Stop Call", type: "relation", required: true, relationEndpoint: "/stop-calls", relationLabelKey: "ordinal", relationSecondaryKey: "id" },
+      { name: "trip_id", label: "Trip", type: "relation", required: true, relationEndpoint: "/trips" },
+      { name: "call_id", label: "Stop Call", type: "relation", required: true, relationEndpoint: "/stop-calls" },
       { name: "pickup_local_date", label: "Pickup Local Date", type: "date", required: true },
       { name: "arrival_at", label: "Arrival UTC", type: "datetime", required: true },
       { name: "departure_at", label: "Departure UTC", type: "datetime", required: true },
@@ -520,9 +525,9 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
       { key: "priority", label: "Priority" },
     ],
     fields: [
-      { name: "route_id", label: "Route", type: "relation", required: true, relationEndpoint: "/routes", relationLabelKey: "route_code", relationSecondaryKey: "display_name" },
-      { name: "start_call_id", label: "Start Call", type: "relation", required: true, relationEndpoint: "/stop-calls", relationLabelKey: "ordinal", relationSecondaryKey: "id" },
-      { name: "end_call_id", label: "End Call", type: "relation", required: true, relationEndpoint: "/stop-calls", relationLabelKey: "ordinal", relationSecondaryKey: "id" },
+      { name: "route_id", label: "Route", type: "relation", required: true, relationEndpoint: "/routes" },
+      { name: "start_call_id", label: "Start Call", type: "relation", required: true, relationEndpoint: "/stop-calls" },
+      { name: "end_call_id", label: "End Call", type: "relation", required: true, relationEndpoint: "/stop-calls" },
       {
         name: "seat_class",
         label: "Seat Class",
@@ -533,7 +538,7 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
           { value: "VIP", label: "VIP" },
         ],
       },
-      { name: "fare", label: "Fare Amount", type: "number", required: true, placeholder: "12.00" },
+      { name: "fare", label: "Fare Amount", type: "number", required: true, placeholder: "12.00", min: 0, step: 0.5 },
       {
         name: "currency",
         label: "Currency",
@@ -545,7 +550,7 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
         ],
       },
       { name: "valid_from", label: "Valid From", type: "date", required: true },
-      { name: "priority", label: "Priority", type: "number", required: true, placeholder: "10" },
+      { name: "priority", label: "Priority", type: "number", required: true, placeholder: "10", min: 1 },
     ],
   },
   {
@@ -567,8 +572,8 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     ],
     fields: [
       { name: "promo_code", label: "Promo Code", type: "text", required: true, placeholder: "NEWYEAR2" },
-      { name: "discount", label: "Discount Amount", type: "number", required: true, placeholder: "2.00" },
-      { name: "max_uses", label: "Max Uses", type: "number", required: true, placeholder: "100" },
+      { name: "discount", label: "Discount Amount", type: "number", required: true, placeholder: "2.00", min: 0, step: 0.5 },
+      { name: "max_uses", label: "Max Uses", type: "number", required: true, placeholder: "100", min: 1, step: 10 },
       { name: "valid_to", label: "Valid Until", type: "datetime", required: true },
     ],
   },
@@ -589,7 +594,7 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
       { key: "active", label: "Active", kind: "bool" },
     ],
     fields: [
-      { name: "fee", label: "Fee Amount", type: "number", required: true, placeholder: "2.00" },
+      { name: "fee", label: "Fee Amount", type: "number", required: true, placeholder: "2.00", min: 0, step: 0.5 },
       {
         name: "fee_basis",
         label: "Fee Basis",
@@ -614,8 +619,8 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     canUpdate: false,
     hasHistory: true,
     columns: [
-      { key: "id", label: "Quote ID", kind: "code" },
-      { key: "trip_id", label: "Trip ID", kind: "code" },
+      { key: "created_at", label: "Quoted At", kind: "date" },
+      { key: "trip_id", label: "Trip", kind: "code" },
       { key: "amount", label: "Quoted Total", kind: "money" },
       { key: "currency", label: "Currency", kind: "code" },
       { key: "expires_at", label: "Expires At", kind: "date" },
@@ -635,8 +640,8 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     canUpdate: false,
     hasHistory: false,
     columns: [
-      { key: "trip_id", label: "Trip ID", kind: "code" },
-      { key: "seat_id", label: "Seat ID", kind: "code" },
+      { key: "trip_id", label: "Trip", kind: "code" },
+      { key: "seat_id", label: "Seat", kind: "code" },
       { key: "leg_no", label: "Leg No" },
       { key: "state_code", label: "State", kind: "badge" },
       { key: "version", label: "Version" },
@@ -677,8 +682,8 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     canUpdate: false,
     hasHistory: false,
     columns: [
-      { key: "hold_id", label: "Hold ID", kind: "code" },
-      { key: "seat_id", label: "Seat ID", kind: "code" },
+      { key: "hold_id", label: "Hold", kind: "code" },
+      { key: "seat_id", label: "Seat", kind: "code" },
       { key: "traveler_ref", label: "Traveler Ref" },
       { key: "created_at", label: "Created At", kind: "date" },
     ],
@@ -696,8 +701,8 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     hasHistory: false,
     columns: [
       { key: "event_code", label: "Event", kind: "badge" },
-      { key: "trip_id", label: "Trip ID", kind: "code" },
-      { key: "seat_id", label: "Seat ID", kind: "code" },
+      { key: "trip_id", label: "Trip", kind: "code" },
+      { key: "seat_id", label: "Seat", kind: "code" },
       { key: "leg_no", label: "Leg No" },
       { key: "occurred_at", label: "Occurred At", kind: "date" },
     ],
@@ -735,7 +740,7 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
           { value: "zh", label: "Chinese (zh)" },
         ],
       },
-      { name: "password", label: "Password", type: "text", placeholder: "Obrs@2026!" },
+      { name: "password", label: "Password", type: "password", placeholder: "Obrs@2026!" },
     ],
     actions: [
       { id: "verify", label: "Verify Contact", method: "POST", pathTemplate: "/accounts/{id}/verify", rowLevel: true, tone: "primary" },
@@ -755,10 +760,10 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
       { key: "name_display", label: "Traveler Name" },
       { key: "category", label: "Category", kind: "badge" },
       { key: "assistance_code", label: "Assistance" },
-      { key: "booking_id", label: "Booking ID", kind: "code" },
+      { key: "booking_id", label: "Booking", kind: "code" },
     ],
     fields: [
-      { name: "booking_id", label: "Booking", type: "relation", required: true, relationEndpoint: "/bookings", relationLabelKey: "pnr", relationSecondaryKey: "doc_number" },
+      { name: "booking_id", label: "Booking", type: "relation", required: true, relationEndpoint: "/bookings" },
       { name: "name_display", label: "Traveler Name", type: "text", required: true, placeholder: "សុខ តារា / Sok Dara" },
       {
         name: "category",
@@ -771,7 +776,7 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
           { value: "SENIOR", label: "SENIOR" },
         ],
       },
-      { name: "assistance_code", label: "Assistance Code", type: "text", placeholder: "WHEELCHAIR" },
+      { name: "assistance_code", label: "Assistance Needed", type: "text", placeholder: "WHEELCHAIR", suggestions: ["WHEELCHAIR", "ELDERLY_ASSISTANCE", "VISUAL_ASSISTANCE", "HEARING_ASSISTANCE"] },
     ],
   },
   {
@@ -788,10 +793,10 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
       { key: "contact_value", label: "Contact (Masked)" },
       { key: "channel", label: "Channel", kind: "badge" },
       { key: "purpose", label: "Purpose", kind: "badge" },
-      { key: "booking_id", label: "Booking ID", kind: "code" },
+      { key: "booking_id", label: "Booking", kind: "code" },
     ],
     fields: [
-      { name: "booking_id", label: "Booking", type: "relation", required: true, relationEndpoint: "/bookings", relationLabelKey: "pnr", relationSecondaryKey: "doc_number" },
+      { name: "booking_id", label: "Booking", type: "relation", required: true, relationEndpoint: "/bookings" },
       { name: "contact_value", label: "Contact Value", type: "text", required: true, placeholder: "+85512998877" },
       {
         name: "channel",
@@ -803,7 +808,7 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
           { value: "sms", label: "SMS" },
         ],
       },
-      { name: "purpose", label: "Purpose", type: "text", required: true, placeholder: "service" },
+      { name: "purpose", label: "Purpose", type: "text", required: true, placeholder: "service", suggestions: ["service", "promotional"] },
     ],
   },
   {
@@ -817,14 +822,14 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     canUpdate: true,
     hasHistory: true,
     columns: [
-      { key: "account_id", label: "Account ID", kind: "code" },
+      { key: "account_id", label: "Account", kind: "code" },
       { key: "purpose", label: "Purpose", kind: "badge" },
       { key: "channel", label: "Channel", kind: "badge" },
       { key: "allowed", label: "Allowed", kind: "bool" },
       { key: "changed_at", label: "Changed At", kind: "date" },
     ],
     fields: [
-      { name: "account_id", label: "Account", type: "relation", required: true, relationEndpoint: "/accounts", relationLabelKey: "email", relationSecondaryKey: "full_name" },
+      { name: "account_id", label: "Account", type: "relation", required: true, relationEndpoint: "/accounts" },
       {
         name: "purpose",
         label: "Purpose",
@@ -886,9 +891,9 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     canUpdate: false,
     hasHistory: false,
     columns: [
-      { key: "booking_id", label: "Booking ID", kind: "code" },
-      { key: "traveler_id", label: "Traveler ID", kind: "code" },
-      { key: "seat_id", label: "Seat ID", kind: "code" },
+      { key: "booking_id", label: "Booking", kind: "code" },
+      { key: "traveler_id", label: "Traveler", kind: "code" },
+      { key: "seat_id", label: "Seat", kind: "code" },
       { key: "fare", label: "Allocated Fare", kind: "money" },
       { key: "item_state", label: "Item State", kind: "badge" },
     ],
@@ -908,9 +913,9 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     canUpdate: false,
     hasHistory: true,
     columns: [
-      { key: "booking_id", label: "Booking ID", kind: "code" },
-      { key: "shift_id", label: "Shift ID", kind: "code" },
-      { key: "agent_id", label: "Agent ID", kind: "code" },
+      { key: "booking_id", label: "Booking", kind: "code" },
+      { key: "shift_id", label: "Shift", kind: "code" },
+      { key: "agent_id", label: "Agent", kind: "code" },
       { key: "tender_type", label: "Tender", kind: "badge" },
       { key: "created_at", label: "Sold At", kind: "date" },
     ],
@@ -928,7 +933,7 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     hasHistory: false,
     columns: [
       { key: "event_code", label: "Event", kind: "badge" },
-      { key: "booking_id", label: "Booking ID", kind: "code" },
+      { key: "booking_id", label: "Booking", kind: "code" },
       { key: "actor_ref", label: "Actor" },
       { key: "operation_key", label: "Operation Key", kind: "code" },
       { key: "occurred_at", label: "Occurred At", kind: "date" },
@@ -969,7 +974,7 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     hasHistory: false,
     columns: [
       { key: "provider_event_ref", label: "External Event Ref", kind: "code" },
-      { key: "intent_id", label: "Intent ID", kind: "code" },
+      { key: "intent_id", label: "Intent", kind: "code" },
       { key: "payload_digest", label: "Payload Digest", kind: "code" },
       { key: "received_at", label: "Received At", kind: "date" },
     ],
@@ -986,7 +991,7 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     canUpdate: false,
     hasHistory: false,
     columns: [
-      { key: "intent_id", label: "Intent ID", kind: "code" },
+      { key: "intent_id", label: "Intent", kind: "code" },
       { key: "amount", label: "Captured Amount", kind: "money" },
       { key: "currency", label: "Currency", kind: "code" },
       { key: "rate_snapshot", label: "KHR Rate Snapshot" },
@@ -1015,9 +1020,9 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
       { key: "status", label: "Status", kind: "badge" },
     ],
     fields: [
-      { name: "reason_code", label: "Reason Code", type: "text", required: true, placeholder: "LATE_CAPTURE" },
+      { name: "reason_code", label: "Reason", type: "text", required: true, placeholder: "LATE_CAPTURE", suggestions: ["LATE_CAPTURE", "DUPLICATE_CAPTURE", "AMOUNT_OR_CURRENCY_MISMATCH", "UNMATCHED_PROVIDER_REF"] },
       { name: "evidence_ref", label: "Provider Evidence Ref", type: "text", placeholder: "PSP-BATCH-9921" },
-      { name: "resolution_code", label: "Resolution Code", type: "text", placeholder: "REFUNDED" },
+      { name: "resolution_code", label: "Resolution", type: "text", placeholder: "REFUNDED", suggestions: ["REFUNDED", "MATCHED", "WRITTEN_OFF"] },
     ],
     actions: [
       {
@@ -1066,7 +1071,7 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     canUpdate: false,
     hasHistory: false,
     columns: [
-      { key: "ticket_id", label: "Ticket ID", kind: "code" },
+      { key: "ticket_id", label: "Ticket", kind: "code" },
       { key: "opaque_preview", label: "Opaque Credential", kind: "code" },
       { key: "active", label: "Active", kind: "bool" },
       { key: "valid_until", label: "Valid Until", kind: "date" },
@@ -1087,7 +1092,7 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     canUpdate: false,
     hasHistory: false,
     columns: [
-      { key: "ticket_id", label: "Ticket ID", kind: "code" },
+      { key: "ticket_id", label: "Ticket", kind: "code" },
       { key: "locale", label: "Locale", kind: "code" },
       { key: "object_key", label: "Object Key", kind: "code" },
       { key: "created_at", label: "Generated At", kind: "date" },
@@ -1105,7 +1110,7 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     canUpdate: false,
     hasHistory: false,
     columns: [
-      { key: "ticket_id", label: "Ticket ID", kind: "code" },
+      { key: "ticket_id", label: "Ticket", kind: "code" },
       { key: "channel", label: "Channel", kind: "badge" },
       { key: "outcome", label: "Outcome", kind: "badge" },
       { key: "provider_ref", label: "Provider Ref", kind: "code" },
@@ -1135,9 +1140,9 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
       { key: "currency", label: "Currency", kind: "code" },
     ],
     fields: [
-      { name: "version", label: "Version", type: "number", required: true, placeholder: "2" },
-      { name: "cutoff_minutes", label: "Cutoff Minutes Before Boarding", type: "number", required: true, placeholder: "60" },
-      { name: "penalty", label: "Cancellation Penalty", type: "number", required: true, placeholder: "2.00" },
+      { name: "version", label: "Version", type: "number", required: true, placeholder: "2", min: 1 },
+      { name: "cutoff_minutes", label: "Cancellation Closes Before Boarding", type: "number", required: true, placeholder: "60", min: 0, step: 15, unit: "min" },
+      { name: "penalty", label: "Cancellation Penalty", type: "number", required: true, placeholder: "2.00", min: 0, step: 0.5 },
       {
         name: "currency",
         label: "Currency",
@@ -1161,15 +1166,15 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     canUpdate: false,
     hasHistory: true,
     columns: [
-      { key: "item_id", label: "Item ID", kind: "code" },
+      { key: "item_id", label: "Item", kind: "code" },
       { key: "reason_code", label: "Reason", kind: "badge" },
       { key: "penalty", label: "Penalty", kind: "money" },
       { key: "state_code", label: "State", kind: "badge" },
       { key: "requested_at", label: "Requested At", kind: "date" },
     ],
     fields: [
-      { name: "item_id", label: "Booking Item", type: "relation", required: true, relationEndpoint: "/booking-items", relationLabelKey: "fare", relationSecondaryKey: "id" },
-      { name: "reason_code", label: "Reason Code", type: "text", required: true, placeholder: "CUSTOMER_REQUEST" },
+      { name: "item_id", label: "Booking Item", type: "relation", required: true, relationEndpoint: "/booking-items" },
+      { name: "reason_code", label: "Reason", type: "text", required: true, placeholder: "CUSTOMER_REQUEST", suggestions: ["PASSENGER_REQUEST", "CHANGE_OF_PLANS", "ILLNESS", "BOOKED_BY_MISTAKE"] },
     ],
     actions: [
       { id: "cancel", label: "Commit Cancel", method: "POST", pathTemplate: "/cancellations/{id}/cancel", rowLevel: true, tone: "danger", promptReason: true },
@@ -1193,8 +1198,8 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
       { key: "status", label: "Status", kind: "badge" },
     ],
     fields: [
-      { name: "old_item_id", label: "Original Booking Item", type: "relation", required: true, relationEndpoint: "/booking-items", relationLabelKey: "id", relationSecondaryKey: "fare" },
-      { name: "new_hold_id", label: "Replacement Hold", type: "relation", required: true, relationEndpoint: "/holds", relationLabelKey: "doc_number", relationSecondaryKey: "status" },
+      { name: "old_item_id", label: "Original Booking Item", type: "relation", required: true, relationEndpoint: "/booking-items" },
+      { name: "new_hold_id", label: "Replacement Hold", type: "relation", required: true, relationEndpoint: "/holds" },
       { name: "operation_key", label: "Operation Key", type: "text", required: true, placeholder: "exch-op-01" },
     ],
     actions: [
@@ -1238,8 +1243,8 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     canUpdate: false,
     hasHistory: true,
     columns: [
-      { key: "trip_id", label: "Trip ID", kind: "code" },
-      { key: "call_id", label: "Pickup Call ID", kind: "code" },
+      { key: "trip_id", label: "Trip", kind: "code" },
+      { key: "call_id", label: "Pickup Call", kind: "code" },
       { key: "revision", label: "Revision" },
       { key: "offline_mode", label: "Offline Outage", kind: "bool" },
       { key: "generated_at", label: "Generated At", kind: "date" },
@@ -1258,15 +1263,15 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     hasHistory: true,
     columns: [
       { key: "device_code", label: "Device Code", kind: "code" },
-      { key: "trip_id", label: "Trip ID", kind: "code" },
-      { key: "staff_id", label: "Crew Staff ID", kind: "code" },
+      { key: "trip_id", label: "Trip", kind: "code" },
+      { key: "staff_id", label: "Crew Member", kind: "code" },
       { key: "revoked", label: "Revoked", kind: "bool" },
       { key: "expires_at", label: "Expires At", kind: "date" },
     ],
     fields: [
       { name: "device_code", label: "Scanner Device Code", type: "text", required: true, placeholder: "GATE-SCAN-01" },
-      { name: "trip_id", label: "Assigned Trip", type: "relation", required: true, relationEndpoint: "/trips", relationLabelKey: "service_code", relationSecondaryKey: "service_date" },
-      { name: "staff_id", label: "Assigned Crew", type: "relation", required: true, relationEndpoint: "/staff", relationLabelKey: "email", relationSecondaryKey: "role_code" },
+      { name: "trip_id", label: "Assigned Trip", type: "relation", required: true, relationEndpoint: "/trips" },
+      { name: "staff_id", label: "Assigned Crew", type: "relation", required: true, relationEndpoint: "/staff" },
       { name: "expires_at", label: "Shift Expires At", type: "datetime", required: true },
       { name: "revoked", label: "Revoke Device", type: "boolean" },
     ],
@@ -1283,8 +1288,8 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     hasHistory: false,
     columns: [
       { key: "outcome_code", label: "Outcome", kind: "badge" },
-      { key: "ticket_id", label: "Ticket ID", kind: "code" },
-      { key: "trip_id", label: "Trip ID", kind: "code" },
+      { key: "ticket_id", label: "Ticket", kind: "code" },
+      { key: "trip_id", label: "Trip", kind: "code" },
       { key: "scanned_at", label: "Scanned At", kind: "date" },
     ],
     fields: [],
@@ -1301,27 +1306,27 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     hasHistory: true,
     columns: [
       { key: "event_code", label: "Event", kind: "badge" },
-      { key: "ticket_id", label: "Ticket ID", kind: "code" },
-      { key: "actor_id", label: "Actor Staff ID", kind: "code" },
+      { key: "ticket_id", label: "Ticket", kind: "code" },
+      { key: "actor_id", label: "Recorded By", kind: "code" },
       { key: "reason_code", label: "Supervisor Reason" },
       { key: "created_at", label: "Recorded At", kind: "date" },
     ],
     fields: [
-      { name: "ticket_id", label: "Ticket", type: "relation", required: true, relationEndpoint: "/tickets", relationLabelKey: "serial", relationSecondaryKey: "status" },
+      { name: "ticket_id", label: "Ticket", type: "relation", required: true, relationEndpoint: "/tickets" },
       {
         name: "event_code",
         label: "Event Code",
         type: "select",
         required: true,
         options: [
-          { value: "NO_SHOW", label: "NO_SHOW — Missed Boarding" },
-          { value: "MANUAL_ADMIT", label: "MANUAL_ADMIT — Supervised Admission" },
+          { value: "NO_SHOW", label: "Missed boarding (no-show)" },
+          { value: "MANUAL_ADMIT", label: "Admitted by supervisor" },
         ],
       },
-      { name: "reason_code", label: "Reason", type: "text", required: true, placeholder: "Gate closed — passenger absent" },
+      { name: "reason_code", label: "Reason", type: "text", required: true, placeholder: "Gate closed — passenger absent", suggestions: ["Passenger absent", "Arrived late", "Phone or scanner not working", "Wrong departure"] },
     ],
     actions: [
-      { id: "correct", label: "Supervisor Correction", method: "POST", pathTemplate: "/boarding-events/{id}/correct", rowLevel: true, tone: "secondary", promptReason: true },
+      { id: "correct", label: "Supervisor Correction", method: "POST", pathTemplate: "/boarding-events/{id}/correct", rowLevel: true, tone: "secondary", promptReason: true, reasons: ["Wrong passenger", "Wrong departure", "Scanned by mistake"] },
     ],
   },
 
@@ -1344,7 +1349,7 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
       { key: "status", label: "Status", kind: "badge" },
     ],
     fields: [
-      { name: "trip_id", label: "Affected Trip", type: "relation", required: true, relationEndpoint: "/trips", relationLabelKey: "service_code", relationSecondaryKey: "service_date" },
+      { name: "trip_id", label: "Affected Trip", type: "relation", required: true, relationEndpoint: "/trips" },
       {
         name: "incident_type",
         label: "Incident Type",
@@ -1355,8 +1360,8 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
           { value: "CANCELLATION", label: "CANCELLATION" },
         ],
       },
-      { name: "delay_minutes", label: "Delay Minutes", type: "number", placeholder: "30" },
-      { name: "note", label: "Operational Note", type: "text", required: true, placeholder: "Heavy rain delay on NR5" },
+      { name: "delay_minutes", label: "Delay", type: "number", placeholder: "30", min: 0, step: 5, unit: "min" },
+      { name: "note", label: "Operational Note", type: "text", required: true, placeholder: "Heavy rain delay on NR5", suggestions: ["Heavy rain", "Traffic", "Road works", "Vehicle breakdown"] },
     ],
     actions: [
       { id: "announce", label: "Apply & Announce", method: "POST", pathTemplate: "/incidents/{id}/announce", rowLevel: true, tone: "primary" },
@@ -1374,15 +1379,15 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     hasHistory: true,
     columns: [
       { key: "doc_number", label: "Swap Doc", kind: "code" },
-      { key: "trip_id", label: "Trip ID", kind: "code" },
+      { key: "trip_id", label: "Trip", kind: "code" },
       { key: "old_vehicle_id", label: "Old Vehicle", kind: "code" },
       { key: "new_vehicle_id", label: "New Vehicle", kind: "code" },
       { key: "status", label: "Status", kind: "badge" },
     ],
     fields: [
-      { name: "trip_id", label: "Trip", type: "relation", required: true, relationEndpoint: "/trips", relationLabelKey: "service_code", relationSecondaryKey: "service_date" },
-      { name: "old_vehicle_id", label: "Current Vehicle", type: "relation", required: true, relationEndpoint: "/vehicles", relationLabelKey: "fleet_no", relationSecondaryKey: "registration" },
-      { name: "new_vehicle_id", label: "Replacement Vehicle", type: "relation", required: true, relationEndpoint: "/vehicles", relationLabelKey: "fleet_no", relationSecondaryKey: "registration" },
+      { name: "trip_id", label: "Trip", type: "relation", required: true, relationEndpoint: "/trips" },
+      { name: "old_vehicle_id", label: "Current Vehicle", type: "relation", required: true, relationEndpoint: "/vehicles" },
+      { name: "new_vehicle_id", label: "Replacement Vehicle", type: "relation", required: true, relationEndpoint: "/vehicles" },
     ],
     actions: [
       { id: "apply", label: "Apply Vehicle Swap", method: "POST", pathTemplate: "/swaps/{id}/apply", rowLevel: true, tone: "primary" },
@@ -1400,13 +1405,13 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     hasHistory: true,
     columns: [
       { key: "item_id", label: "Displaced Item", kind: "code" },
-      { key: "incident_id", label: "Incident ID", kind: "code" },
+      { key: "incident_id", label: "Incident", kind: "code" },
       { key: "outcome_code", label: "Outcome", kind: "badge" },
       { key: "created_at", label: "Created At", kind: "date" },
     ],
     fields: [
-      { name: "item_id", label: "Booking Item", type: "relation", required: true, relationEndpoint: "/booking-items", relationLabelKey: "id", relationSecondaryKey: "fare" },
-      { name: "incident_id", label: "Incident", type: "relation", required: true, relationEndpoint: "/incidents", relationLabelKey: "doc_number", relationSecondaryKey: "note" },
+      { name: "item_id", label: "Booking Item", type: "relation", required: true, relationEndpoint: "/booking-items" },
+      { name: "incident_id", label: "Incident", type: "relation", required: true, relationEndpoint: "/incidents" },
     ],
   },
   {
@@ -1420,13 +1425,13 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     canUpdate: true,
     hasHistory: true,
     columns: [
-      { key: "incident_id", label: "Incident ID", kind: "code" },
+      { key: "incident_id", label: "Incident", kind: "code" },
       { key: "locale", label: "Locale", kind: "badge" },
       { key: "revision", label: "Revision" },
       { key: "message_text", label: "Message Text" },
     ],
     fields: [
-      { name: "incident_id", label: "Incident", type: "relation", required: true, relationEndpoint: "/incidents", relationLabelKey: "doc_number", relationSecondaryKey: "note" },
+      { name: "incident_id", label: "Incident", type: "relation", required: true, relationEndpoint: "/incidents" },
       {
         name: "locale",
         label: "Locale",
@@ -1438,8 +1443,8 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
           { value: "zh", label: "Chinese (zh)" },
         ],
       },
-      { name: "audience_code", label: "Audience", type: "text", required: true, placeholder: "ACTIVE_TRAVELERS" },
-      { name: "revision", label: "Revision", type: "number", required: true, placeholder: "1" },
+      { name: "audience_code", label: "Audience", type: "text", required: true, placeholder: "ACTIVE_TRAVELERS", suggestions: ["ACTIVE_TRAVELERS"] },
+      { name: "revision", label: "Revision", type: "number", required: true, placeholder: "1", min: 1 },
       { name: "message_text", label: "Message Text", type: "text", required: true, placeholder: "Departure delayed 30 minutes due to road works." },
     ],
     actions: [
@@ -1474,7 +1479,7 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
         pathTemplate: "/shifts/{id}/close",
         rowLevel: true,
         tone: "primary",
-        promptField: { name: "counted", label: "Counted Physical Cash", placeholder: "30.00" },
+        promptField: { name: "counted", label: "Counted Physical Cash", placeholder: "30.00", type: "number" },
       },
     ],
   },
@@ -1489,7 +1494,7 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     canUpdate: false,
     hasHistory: false,
     columns: [
-      { key: "shift_id", label: "Shift ID", kind: "code" },
+      { key: "shift_id", label: "Shift", kind: "code" },
       { key: "movement_type", label: "Type", kind: "badge" },
       { key: "amount", label: "Amount", kind: "money" },
       { key: "reversal_of", label: "Reversal Of", kind: "code" },
@@ -1511,7 +1516,7 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
     canUpdate: false,
     hasHistory: true,
     columns: [
-      { key: "shift_id", label: "Shift ID", kind: "code" },
+      { key: "shift_id", label: "Shift", kind: "code" },
       { key: "expected", label: "Expected Cash", kind: "money" },
       { key: "counted", label: "Counted Cash", kind: "money" },
       { key: "variance", label: "Variance", kind: "money" },
@@ -1664,10 +1669,9 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
       },
       {
         name: "source_rows",
-        label: "Source Rows JSON",
-        type: "json",
+        label: "Rows to Import",
+        type: "import-rows",
         required: true,
-        placeholder: '[{"route_code":"PP09","revision":1,"stops":["PP","SR"],"distances_km":[315]}]',
       },
     ],
     actions: [

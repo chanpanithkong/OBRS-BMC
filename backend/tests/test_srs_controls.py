@@ -873,3 +873,44 @@ async def test_live_gateway_adapters_dispatch_when_configured(monkeypatch):
     assert psp["mode"] == "external_psp" and psp["checkout_url"] == "https://psp.example.com/pay/123"
     gh = gateway_service.check_gateways_health()
     assert gh["psp"]["configured"] is True and gh["email_smtp"]["configured"] is True and gh["sms_webhook"]["configured"] is True
+
+
+async def test_record_labels_name_links_within_the_callers_rights(client: httpx.AsyncClient):
+    """SEC-01, SEC-02: staff screens get names for linked records, but only those the role may see."""
+    director = await login(client, "director@pp01.obrs.kh", with_mfa=True)
+    crew = await login(client, "crew@pp01.obrs.kh")
+    trip = (await client.get(f"{API}/trips?page_size=1", headers=hdr(director))).json()["items"][0]
+    call = (await client.get(f"{API}/stop-calls?page_size=1", headers=hdr(director))).json()["items"][0]
+    account = (await client.get(f"{API}/accounts?page_size=1", headers=hdr(director))).json()["items"][0]
+    refs = {
+        "trips": [trip["id"], str(uuid.uuid4())],
+        "stop-calls": [call["id"]],
+        "accounts": [account["id"]],
+        "passwords": ["x"],
+    }
+
+    full = await client.post(f"{API}/record-labels", json={"refs": refs}, headers=hdr(director))
+    assert full.status_code == 200, full.text
+    assert full.json()["trips"] == {trip["id"]: f"{trip['service_code']} · {trip['service_date']}"}
+    assert full.json()["stop-calls"][call["id"]].startswith(f"{call['ordinal']}. ")
+    assert account["id"] in full.json()["accounts"] and "passwords" not in full.json()
+
+    limited = (await client.post(f"{API}/record-labels", json={"refs": refs}, headers=hdr(crew))).json()
+    assert trip["id"] in limited["trips"] and "accounts" not in limited
+
+    guest = await _guest(client, "labels@example.com")
+    assert (await client.post(f"{API}/record-labels", json={"refs": refs}, headers=hdr(guest))).status_code == 403
+    bad = await client.post(f"{API}/record-labels", json={"refs": {"trips": ["nope"]}}, headers=hdr(director))
+    assert bad.status_code == 422
+
+
+async def test_every_desk_can_pick_a_departure_and_stop(client: httpx.AsyncClient):
+    """FR-097: crew and pricing desks need timetable facts their roles cannot list, but no drafts or guests."""
+    for email in ("crew@pp01.obrs.kh", "pricing@pp01.obrs.kh"):
+        staff = await login(client, email)
+        assert (await client.get(f"{API}/trips", headers=hdr(staff))).status_code == 403
+        ref = (await client.get(f"{API}/desk-reference", headers=hdr(staff))).json()
+        assert ref["stations"] and ref["routes"] and ref["stop_calls"] and ref["trips"]
+        assert {t["status"] for t in ref["trips"]} <= {"published", "boarding", "departed"}
+    guest = await _guest(client, "reference@example.com")
+    assert (await client.get(f"{API}/desk-reference", headers=hdr(guest))).status_code == 403

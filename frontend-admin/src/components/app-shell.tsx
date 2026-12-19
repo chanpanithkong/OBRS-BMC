@@ -616,7 +616,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               >
                 <Search className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate whitespace-nowrap">{tr("Search screens, PNRs...")}</span>
-                <kbd className="ml-auto hidden shrink-0 whitespace-nowrap rounded border border-border bg-card px-1.5 py-0.5 text-[10px] font-semibold text-muted-fg sm:inline-block">
+                <kbd className="ml-auto hidden shrink-0 whitespace-nowrap rounded border border-border bg-card px-1.5 py-0.5 text-[10px] font-semibold text-muted-fg xl:inline-block">
                   Ctrl+K
                 </kbd>
               </button>
@@ -632,10 +632,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     ref={quickBtnRef}
                     type="button"
                     onClick={() => setQuickOpen((v) => !v)}
-                    className="khmer-safe inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-primary px-3 py-1.5 text-xs font-semibold text-primary-fg shadow-sm hover:opacity-90"
+                    className="khmer-safe inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-primary px-3 py-2 text-xs font-semibold text-primary-fg shadow-sm hover:opacity-90"
+                    aria-label={tr("Quick Create")}
                   >
                     <Plus className="h-3.5 w-3.5" />
-                    <span className="hidden sm:inline">{tr("Quick Create")}</span>
+                    <span className="hidden 2xl:inline">{tr("Quick Create")}</span>
                   </button>
                 </Tooltip>
                 {quickOpen && (
@@ -644,12 +645,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     className="absolute right-0 mt-2 w-56 rounded-xl border border-border bg-card p-1.5 shadow-xl"
                   >
                     {[
-                      { label: "Counter Cash Sale", href: "/ops/counter-sales", icon: <Wallet className="h-3.5 w-3.5" /> },
-                      { label: "Gate Boarding Scan", href: "/ops/scans", icon: <QrCode className="h-3.5 w-3.5" /> },
-                      { label: "Schedule New Trip", href: "/ops/trips", icon: <Bus className="h-3.5 w-3.5" /> },
-                      { label: "Open Cash Shift", href: "/ops/shifts", icon: <CreditCard className="h-3.5 w-3.5" /> },
-                      { label: "Financial & Ops Reports", href: "/reports", icon: <FileBarChart2 className="h-3.5 w-3.5" /> },
-                    ].map((act) => (
+                      { label: "Counter Cash Sale", href: "/counter", show: can("BKG", "manage"), icon: <Wallet className="h-3.5 w-3.5" /> },
+                      { label: "Gate Boarding Scan", href: "/boarding", show: can("BRD", "manage"), icon: <QrCode className="h-3.5 w-3.5" /> },
+                      { label: "Schedule New Trip", href: "/planner", show: can("SCH", "create"), icon: <Bus className="h-3.5 w-3.5" /> },
+                      { label: "Open Cash Shift", href: "/ops/shifts", show: can("FIN", "manage"), icon: <CreditCard className="h-3.5 w-3.5" /> },
+                      { label: "Financial & Ops Reports", href: "/reports", show: true, icon: <FileBarChart2 className="h-3.5 w-3.5" /> },
+                    ].filter((act) => act.show).map((act) => (
                       <button
                         key={act.href}
                         type="button"
@@ -682,7 +683,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     <span className="shrink-0 rounded bg-accent px-1.5 py-0.5 text-[10px] font-bold text-primary">
                       {activeStation?.code || "PP"}
                     </span>
-                    <span className="hidden max-w-32 truncate whitespace-nowrap lg:inline">
+                    <span className="hidden max-w-32 truncate whitespace-nowrap xl:inline">
                       {locale === "km" && activeStation?.display_name_km
                         ? activeStation.display_name_km
                         : tr(activeStation?.display_name || "Phnom Penh")}
@@ -737,7 +738,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
             {/* Active Dual-Currency Exchange Rate Pill */}
             <Tooltip content={tr("Exchange Rate (KHR per USD)")} side="bottom">
-              <div className="hidden h-9 shrink-0 cursor-default items-center gap-1.5 whitespace-nowrap rounded-full border border-info/25 bg-info-soft px-3 text-xs font-semibold text-info tabular-nums xl:inline-flex">
+              <div className="hidden h-9 shrink-0 cursor-default items-center gap-1.5 whitespace-nowrap rounded-full border border-info/25 bg-info-soft px-3 text-xs font-semibold text-info tabular-nums 2xl:inline-flex">
                 <span className="whitespace-nowrap">$1 = ៛{rateKhr.toLocaleString("en-US")}</span>
               </div>
             </Tooltip>

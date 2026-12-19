@@ -4,6 +4,7 @@ import React, { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { AlertCircle, ArrowLeft, CheckCircle2, Repeat, XCircle } from "lucide-react";
 import { useAuth } from "@/components/auth-provider";
+import { ChoiceInput } from "@/components/choice-input";
 import { CheckoutWorkspaceSkeleton } from "@/components/skeletons";
 import { Badge, Button, FieldLabel, Input, PageHeader, Section, Select, TableEmpty } from "@/components/ui";
 import { apiFetch, formatMoney } from "@/lib/api";
@@ -319,13 +320,23 @@ function ChangeTripContent() {
 
                   <div>
                     <FieldLabel required>Cancellation Reason</FieldLabel>
-                    <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="CHANGE_OF_PLANS" />
+                    <ChoiceInput
+                      allowOther
+                      value={reason}
+                      onChange={setReason}
+                      options={[
+                  { value: "CHANGE_OF_PLANS", label: "Change of plans" },
+                  { value: "ILLNESS", label: "Illness" },
+                  { value: "BOOKED_BY_MISTAKE", label: "Booked by mistake" },
+                  { value: "SCHEDULE_CONFLICT", label: "Schedule conflict" },
+                ]}
+                    />
                   </div>
 
                   <Button
                     variant="danger"
                     size="lg"
-                    disabled={processing || !preview.eligible}
+                    disabled={processing || !preview.eligible || !reason.trim()}
                     onClick={handleConfirmCancel}
                     className="w-full"
                   >

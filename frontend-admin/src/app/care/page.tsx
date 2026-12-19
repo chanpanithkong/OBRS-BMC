@@ -16,6 +16,7 @@ import {
   Users,
 } from "lucide-react";
 import { useAuth } from "@/components/auth-provider";
+import { ChoiceInput } from "@/components/choice-input";
 import {
   Badge,
   Button,
@@ -464,11 +465,16 @@ export default function CustomerCareDeskPage() {
 
             <div>
               <FieldLabel required>Cancellation Reason</FieldLabel>
-              <Input
-                required
+              <ChoiceInput
+                allowOther
                 value={cancelReason}
-                onChange={(e) => setCancelReason(e.target.value)}
-                placeholder="PASSENGER_REQUEST"
+                onChange={setCancelReason}
+                options={[
+                  { value: "PASSENGER_REQUEST", label: "Passenger request" },
+                  { value: "CHANGE_OF_PLANS", label: "Change of plans" },
+                  { value: "ILLNESS", label: "Illness" },
+                  { value: "BOOKED_BY_MISTAKE", label: "Booked by mistake" },
+                ]}
               />
             </div>
 
@@ -479,7 +485,7 @@ export default function CustomerCareDeskPage() {
               <Button
                 type="submit"
                 variant="primary"
-                disabled={busy || !cancelPreview.preview.eligible}
+                disabled={busy || !cancelPreview.preview.eligible || !cancelReason.trim()}
               >
                 <CheckCircle2 className="h-4 w-4" />
                 {tr("Confirm Cancellation")}

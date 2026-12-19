@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import conflict, unprocessable
-from app.core.security import sha256_hex, utc_now
+from app.core.security import ensure_utc, sha256_hex, utc_now
 from app.models import (
     ALLOWED_STATUS_TRANSITIONS,
     AuditEvent,
@@ -262,7 +262,10 @@ def serialize_model(obj: Any, mask_contacts: bool = False) -> dict[str, Any]:
             # Format clean decimal string without trailing noise while preserving 2-4 decimal places
             q = val.quantize(Decimal("0.01")) if val == val.quantize(Decimal("0.01")) else val.normalize()
             out[name] = str(q)
-        elif isinstance(val, (datetime, date)):
+        elif isinstance(val, datetime):
+            # SQLite drops the zone, and a browser would then read the UTC time as local
+            out[name] = ensure_utc(val).isoformat()
+        elif isinstance(val, date):
             out[name] = val.isoformat()
         else:
             out[name] = val

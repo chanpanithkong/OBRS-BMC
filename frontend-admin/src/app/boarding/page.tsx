@@ -23,7 +23,7 @@ import {
   StatCard,
   TableEmpty,
 } from "@/components/ui";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, fetchDeskReference } from "@/lib/api";
 import { useBarcodeScanner } from "@/lib/use-barcode-scanner";
 
 export default function GateBoardingDeskPage() {
@@ -54,21 +54,20 @@ export default function GateBoardingDeskPage() {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [trpRes, stRes, scRes, devRes, manRes] = await Promise.all([
-        apiFetch("/trips?page=1&page_size=120&sort=service_date").catch(() => ({ items: [] })),
-        apiFetch("/stations?page=1&page_size=200").catch(() => ({ items: [] })),
-        apiFetch("/stop-calls?page=1&page_size=500").catch(() => ({ items: [] })),
+      const [ref, devRes, manRes] = await Promise.all([
+        fetchDeskReference(),
         apiFetch("/device-assignments?page=1&page_size=100").catch(() => ({ items: [] })),
         apiFetch("/manifests?page=1&page_size=50&sort=-generated_at").catch(() => ({ items: [] })),
       ]);
-      const trpItems = (trpRes.items || []).filter((t: any) =>
-        ["published", "boarding", "departed"].includes(t.status)
+      const trpItems = ref.trips;
+      const scItems = ref.stop_calls;
+      // The server accepts a scanner only from the person it is assigned to, and only until it expires (FR-097)
+      const devItems = (devRes.items || []).filter(
+        (d: any) => !d.revoked && d.staff_id === user?.id && new Date(d.expires_at).getTime() > Date.now()
       );
-      const scItems = scRes.items || [];
-      const devItems = (devRes.items || []).filter((d: any) => !d.revoked);
 
       setTrips(trpItems);
-      setStations(stRes.items || []);
+      setStations(ref.stations);
       setStopCalls(scItems);
       setDevices(devItems);
       setManifests(manRes.items || []);
@@ -83,10 +82,12 @@ export default function GateBoardingDeskPage() {
         const devMatch = devItems.find((d: any) => d.trip_id === first.id);
         if (devMatch) setSelectedDeviceId(devMatch.id);
       }
+    } catch (err: any) {
+      setBanner({ tone: "danger", text: err?.message || "Failed to load records" });
     } finally {
       setLoading(false);
     }
-  }, [selectedTripId]);
+  }, [selectedTripId, user?.id]);
 
   useEffect(() => {
     if (!authenticated || principalType !== "staff") return;
@@ -205,6 +206,8 @@ export default function GateBoardingDeskPage() {
           outcome: "REJECTED",
           detail: err?.message || "Invalid or expired boarding QR credential",
         });
+        // Often refused because the passenger boarded at another gate or cancelled: show that in the list
+        await handleGenerateManifest();
       } finally {
         setBusy(false);
       }
@@ -435,7 +438,7 @@ export default function GateBoardingDeskPage() {
                       </div>
                       {isBoarded ? (
                         <Badge tone="success" dot>
-                          Boarded
+                          {tr("Boarded")}
                         </Badge>
                       ) : (
                         <Button
