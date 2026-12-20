@@ -305,8 +305,9 @@ async def resolve_public_tenant_id(
             raise unprocessable("UNKNOWN_OPERATOR", f"Unknown operator_code: {operator_code}")
         await apply_rls_tenant(db, op.id)
         return op.id
+    # The public site belongs to the company set up first; adding another one must not replace it
     first_op = (
-        await db.execute(select(Operator).order_by(Operator.operator_code.asc()))
+        await db.execute(select(Operator).order_by(Operator.created_at.asc(), Operator.operator_code.asc()).limit(1))
     ).scalars().first()
     if not first_op:
         raise unprocessable("NO_OPERATOR", "No operator provisioned")

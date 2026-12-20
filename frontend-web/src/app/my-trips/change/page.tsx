@@ -8,21 +8,22 @@ import { ChoiceInput } from "@/components/choice-input";
 import { CheckoutWorkspaceSkeleton } from "@/components/skeletons";
 import { Badge, Button, FieldLabel, Input, PageHeader, Section, Select, TableEmpty } from "@/components/ui";
 import { apiFetch, formatMoney } from "@/lib/api";
+import { saveLastBooking, seatClassName } from "@/lib/booking-flow";
 
 function ChangeTripContent() {
   const router = useRouter();
   const sp = useSearchParams();
-  const { tr } = useAuth();
+  const { locale, tr } = useAuth();
 
   const pnr = sp.get("pnr") || "";
   const [booking, setBooking] = useState<any | null>(null);
   const [selectedItemId, setSelectedItemId] = useState("");
-  const [mode, setMode] = useState<"cancel" | "exchange">("cancel");
+  const [mode, setMode] = useState<"cancel" | "exchange">(sp.get("mode") === "exchange" ? "exchange" : "cancel");
   const [preview, setPreview] = useState<any | null>(null);
   const [reason, setReason] = useState("CHANGE_OF_PLANS");
-  const [trips, setTrips] = useState<any[]>([]);
+  // Departures of the same journey, with their free seats and the price difference for this traveler
+  const [departures, setDepartures] = useState<any[] | null>(null);
   const [targetTripId, setTargetTripId] = useState("");
-  const [targetSeats, setTargetSeats] = useState<any[]>([]);
   const [targetSeatId, setTargetSeatId] = useState("");
   const [processing, setProcessing] = useState(false);
   const [pendingExchange, setPendingExchange] = useState<{ id: string; delta: string; currency: string } | null>(null);
@@ -43,17 +44,16 @@ function ChangeTripContent() {
         }
         if (bkgData) {
           setBooking(bkgData);
-          const firstActive = (bkgData.items || []).find((i: any) => i.item_state === "active");
-          if (firstActive) setSelectedItemId(firstActive.id);
+          const active = (bkgData.items || []).filter((i: any) => i.item_state === "active");
+          const first = active.find((i: any) => i.id === sp.get("item")) || active[0];
+          if (first) setSelectedItemId(first.id);
         }
-        const trRes = await apiFetch("/trips?status=published&page_size=30").catch(() => ({ items: [] }));
-        setTrips(trRes.items || []);
-        if (trRes.items?.[0]) setTargetTripId(trRes.items[0].id);
-      } catch {
-        // ignore
+      } catch (err: any) {
+        setOutcomeMsg({ tone: "danger", text: err?.message || tr("The booking could not be opened.") });
       }
     };
     load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pnr]);
 
   // FR-094: Read-only cancellation preview before irreversible commit
@@ -70,15 +70,34 @@ function ChangeTripContent() {
   }, [selectedItemId, targetTripId, targetSeatId, mode]);
 
   useEffect(() => {
-    if (!targetTripId || mode !== "exchange") return;
-    apiFetch(`/trips/${targetTripId}/availability`, { skipAuth: true })
-      .then((res) => {
-        const free = (res.seat_list || []).filter((s: any) => s.selectable);
-        setTargetSeats(free);
-        setTargetSeatId(free[0]?.seat_id || "");
-      })
-      .catch(() => {});
-  }, [targetTripId, mode]);
+    if (!selectedItemId || mode !== "exchange") return;
+    setDepartures(null);
+    setTargetTripId("");
+    setTargetSeatId("");
+    apiFetch(`/booking-items/${selectedItemId}/departures`)
+      .then((res) => setDepartures(res.items || []))
+      .catch((err: any) => {
+        setDepartures([]);
+        setOutcomeMsg({ tone: "danger", text: err?.message || tr("The other buses could not be loaded.") });
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedItemId, mode]);
+
+  const target = departures?.find((d) => d.trip_id === targetTripId);
+  const targetSeat = target?.seats.find((s: any) => s.seat_id === targetSeatId);
+
+  const refreshBooking = async () => {
+    if (!booking?.pnr) return;
+    const refreshed = await apiFetch("/bookings/retrieve", {
+      method: "POST",
+      body: JSON.stringify({ pnr: booking.pnr }),
+    }).catch(() => null);
+    if (!refreshed) return;
+    setBooking(refreshed);
+    saveLastBooking(refreshed);
+    // The old choice no longer exists once its traveler has moved or cancelled
+    setSelectedItemId((refreshed.items || []).find((i: any) => i.item_state === "active")?.id || "");
+  };
 
   const handleConfirmCancel = async () => {
     if (!selectedItemId) return;
@@ -92,39 +111,35 @@ function ChangeTripContent() {
       });
       setOutcomeMsg({
         tone: "success",
-        text: `${tr("Traveler cancelled cleanly. Refundable amount")}: ${formatMoney(
-          res.refundable_amount,
-          booking?.currency || "USD"
-        )}`,
+        text:
+          Number(res.refundable_amount) > 0
+            ? `${tr("Ticket cancelled. We will check and send your refund")}: ${formatMoney(
+                res.refundable_amount,
+                booking?.currency || "USD"
+              )}. ${tr("You can follow it in My Trips.")}`
+            : tr("Ticket cancelled. There is no refund for this ticket."),
       });
-      if (booking?.pnr) {
-        const refreshed = await apiFetch("/bookings/retrieve", {
-          method: "POST",
-          body: JSON.stringify({ pnr: booking.pnr }),
-        });
-        setBooking(refreshed);
-      }
+      await refreshBooking();
     } catch (err: any) {
-      setOutcomeMsg({ tone: "danger", text: err?.message || "Cancellation failed" });
+      setOutcomeMsg({ tone: "danger", text: err?.message || tr("The ticket could not be cancelled.") });
     } finally {
       setProcessing(false);
     }
   };
 
   const handleConfirmExchange = async () => {
-    if (!selectedItemId || !targetTripId || !targetSeatId) return;
+    if (!selectedItemId || !target || !targetSeat) return;
     setProcessing(true);
     setOutcomeMsg(null);
     try {
-      const av = await apiFetch(`/trips/${targetTripId}/availability`, { skipAuth: true });
       const quote = await apiFetch("/quotes/price", {
         method: "POST",
         body: JSON.stringify({
-          trip_id: targetTripId,
-          from_call_id: av.from_call_id,
-          to_call_id: av.to_call_id,
+          trip_id: target.trip_id,
+          from_call_id: target.from_call_id,
+          to_call_id: target.to_call_id,
           traveler_count: 1,
-          seat_class: targetSeats.find((s) => s.seat_id === targetSeatId)?.seat_class || "STANDARD",
+          seat_class: targetSeat.seat_class,
           currency: booking?.currency || "USD",
         }),
       });
@@ -132,9 +147,11 @@ function ChangeTripContent() {
         method: "POST",
         idempotencyKey: `exch-hold-${Date.now()}`,
         body: JSON.stringify({
-          trip_id: targetTripId,
+          trip_id: target.trip_id,
           quote_id: quote.id,
-          selections: [{ seat_id: targetSeatId }],
+          selections: [
+            { seat_id: targetSeatId, from_call_id: target.from_call_id, to_call_id: target.to_call_id },
+          ],
         }),
       });
       const exDoc = await apiFetch("/exchanges", {
@@ -153,14 +170,14 @@ function ChangeTripContent() {
       }
       await commitExchange(exDoc.id);
     } catch (err: any) {
-      setOutcomeMsg({ tone: "danger", text: err?.message || "Exchange failed; original ticket preserved" });
+      setOutcomeMsg({ tone: "danger", text: err?.message || tr("The change did not work. Your ticket is still valid.") });
     } finally {
       setProcessing(false);
     }
   };
 
   const commitExchange = async (exchangeId: string) => {
-    const committed = await apiFetch(`/exchanges/${exchangeId}/exchange`, {
+    await apiFetch(`/exchanges/${exchangeId}/exchange`, {
       method: "POST",
       idempotencyKey: `exch-commit-${exchangeId}`,
       body: JSON.stringify({}),
@@ -168,8 +185,9 @@ function ChangeTripContent() {
     setPendingExchange(null);
     setOutcomeMsg({
       tone: "success",
-      text: `${tr("Ticket exchanged to new seat! New Revision")}: Rev ${committed.new_ticket?.revision || 2}`,
+      text: tr("Your ticket was changed. The new one is in My Trips."),
     });
+    await refreshBooking();
   };
 
   const handlePayDifference = async () => {
@@ -200,11 +218,17 @@ function ChangeTripContent() {
       }
       await commitExchange(pendingExchange.id);
     } catch (err: any) {
-      setOutcomeMsg({ tone: "danger", text: err?.message || "Exchange failed; original ticket preserved" });
+      setOutcomeMsg({ tone: "danger", text: err?.message || tr("The change did not work. Your ticket is still valid.") });
     } finally {
       setProcessing(false);
     }
   };
+
+  /** "+$4.00", "No extra cost", "Same price": what moving to this seat does to the price. */
+  const deltaText = (delta: string | number) =>
+    Number(delta) > 0 ? `+${formatMoney(delta, booking?.currency)}` : tr("No extra cost");
+  const stationName = (d: any, end: "from" | "to") =>
+    locale === "km" && d[`${end}_station_km`] ? d[`${end}_station_km`] : tr(d[`${end}_station`]);
 
   const activeItems = (booking?.items || []).filter((i: any) => i.item_state === "active");
 
@@ -212,8 +236,8 @@ function ChangeTripContent() {
     <div className="space-y-6">
       <PageHeader
         icon={<Repeat className="h-5 w-5" />}
-        title="Cancel or Exchange Traveler"
-        subtitle="Cancel an individual passenger or exchange to a new departure and seat"
+        title="Change or Cancel a Ticket"
+        subtitle="Move one traveler to another bus or seat, or cancel their ticket"
         action={
           <Button
             variant="outline"
@@ -241,24 +265,26 @@ function ChangeTripContent() {
 
       {!booking || activeItems.length === 0 ? (
         <Section>
-          <TableEmpty message="No active uncancelled traveler entitlements found for this reservation." />
+          <TableEmpty message="This booking has no active tickets." />
         </Section>
       ) : (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           <Section
-            title="1. Select Traveler Entitlement"
-            description="Other passengers on the same booking remain active and unaffected"
+            title="1. Choose the Traveler"
+            description="The other travelers in this booking keep their tickets"
             className="lg:col-span-5"
           >
             <div className="space-y-4">
               <div>
-                <FieldLabel required>Active Traveler</FieldLabel>
+                <FieldLabel required>Traveler</FieldLabel>
                 <Select
                   value={selectedItemId}
                   onChange={setSelectedItemId}
                   options={activeItems.map((it: any) => ({
                     value: it.id,
-                    label: `${it.traveler?.name_display || "Traveler"} — ${formatMoney(it.fare, booking.currency)}`,
+                    label: [it.traveler?.name_display || tr("Traveler"), it.service_code, it.service_date]
+                      .filter(Boolean)
+                      .join(" · "),
                   }))}
                 />
               </div>
@@ -270,7 +296,7 @@ function ChangeTripContent() {
                     mode === "cancel" ? "bg-card text-foreground shadow-xs" : "text-muted-fg"
                   }`}
                 >
-                  {tr("Partial Cancellation")}
+                  {tr("Cancel Ticket")}
                 </button>
                 <button
                   type="button"
@@ -279,15 +305,15 @@ function ChangeTripContent() {
                     mode === "exchange" ? "bg-card text-foreground shadow-xs" : "text-muted-fg"
                   }`}
                 >
-                  {tr("Exchange Seat / Trip")}
+                  {tr("Change Bus or Seat")}
                 </button>
               </div>
             </div>
           </Section>
 
           <Section
-            title={mode === "cancel" ? "2. Policy Preview & Refund Calculation" : "2. Replacement Departure & Seat"}
-            description="Review applicable policy terms and refund breakdown before confirming"
+            title={mode === "cancel" ? "2. Your Refund" : "2. Choose the New Bus"}
+            description={mode === "cancel" ? "Check the amount before you cancel" : "Your ticket stays valid until the new seat is confirmed"}
             className="lg:col-span-7"
           >
             {mode === "cancel" ? (
@@ -299,21 +325,21 @@ function ChangeTripContent() {
                       <span className="khmer-safe font-bold">{preview.traveler_name}</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="khmer-safe text-muted-fg">{tr("Allocated Seat Fare")}</span>
+                      <span className="khmer-safe text-muted-fg">{tr("Ticket Price")}</span>
                       <span className="font-semibold tabular-nums">{formatMoney(preview.item_fare, preview.currency)}</span>
                     </div>
                     <div className="flex justify-between text-danger">
                       <span className="khmer-safe">
-                        {tr("Cancellation Penalty")} (Policy v{preview.policy_version})
+                        {tr("Cancellation Fee")}
                       </span>
                       <span className="font-semibold tabular-nums">-{formatMoney(preview.penalty, preview.currency)}</span>
                     </div>
                     <div className="flex justify-between text-xs text-muted-fg">
-                      <span className="khmer-safe">{tr("Retained Group Booking Fee")}</span>
+                      <span className="khmer-safe">{tr("Booking fee (not refunded)")}</span>
                       <span className="tabular-nums">{formatMoney(preview.retained_fee, preview.currency)}</span>
                     </div>
                     <div className="flex justify-between border-t border-border pt-2 text-base font-bold text-success">
-                      <span className="khmer-safe">{tr("Net Eligible Refund")}</span>
+                      <span className="khmer-safe">{tr("You Get Back")}</span>
                       <span className="tabular-nums">{formatMoney(preview.refundable_amount, preview.currency)}</span>
                     </div>
                   </div>
@@ -341,45 +367,84 @@ function ChangeTripContent() {
                     className="w-full"
                   >
                     <XCircle className="h-4 w-4" />
-                    {processing ? tr("Cancelling...") : tr("Confirm Partial Cancellation")}
+                    {processing ? tr("Cancelling...") : tr("Cancel This Ticket")}
                   </Button>
                 </div>
               ) : (
-                <p className="khmer-safe text-xs text-muted-fg">{tr("Loading policy preview...")}</p>
+                <p className="khmer-safe text-xs text-muted-fg">{tr("Loading...")}</p>
               )
             ) : (
               <div className="space-y-4">
-                <div>
-                  <FieldLabel required>Replacement Departure</FieldLabel>
-                  <Select
-                    value={targetTripId}
-                    onChange={setTargetTripId}
-                    options={trips.map((t) => ({
-                      value: t.id,
-                      label: `${t.service_code} · ${t.service_date}`,
-                    }))}
-                  />
-                </div>
-                <div>
-                  <FieldLabel required>Replacement Seat</FieldLabel>
-                  <Select
-                    searchable
-                    value={targetSeatId}
-                    onChange={setTargetSeatId}
-                    options={targetSeats.map((s) => ({
-                      value: s.seat_id,
-                      label: `${s.seat_label} (${s.seat_class})`,
-                    }))}
-                  />
-                </div>
-                <Badge tone="info">
-                  Your original ticket stays active until the replacement seat is confirmed
-                </Badge>
+                {departures === null ? (
+                  <p className="khmer-safe text-xs text-muted-fg">{tr("Loading...")}</p>
+                ) : departures.length === 0 ? (
+                  <TableEmpty message="No other bus on this route has free seats." />
+                ) : (
+                  <div role="radiogroup" aria-label={tr("New Bus")} className="max-h-80 space-y-2 overflow-y-auto pr-1">
+                    {departures.map((d) => {
+                      const active = d.trip_id === targetTripId;
+                      const cheapest = Math.min(...d.seats.map((s: any) => Number(s.fare_delta)));
+                      return (
+                        <button
+                          key={d.trip_id}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          disabled={d.seats.length === 0}
+                          onClick={() => {
+                            setTargetTripId(d.trip_id);
+                            setTargetSeatId("");
+                          }}
+                          className={`flex w-full flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-left transition-colors disabled:opacity-50 ${
+                            active ? "border-primary bg-accent" : "border-border hover:border-primary/40"
+                          }`}
+                        >
+                          <span className="min-w-0">
+                            <span className="block text-sm font-bold text-foreground tabular-nums">
+                              {d.departure_date} · {d.departure_time} → {d.arrival_time}
+                            </span>
+                            <span className="khmer-safe block text-xs text-muted-fg">
+                              {d.service_code} · {stationName(d, "from")} → {stationName(d, "to")}
+                              {d.is_current ? ` · ${tr("your current bus")}` : ""}
+                            </span>
+                          </span>
+                          <span className="text-right text-xs">
+                            <span className="khmer-safe block font-bold text-foreground">
+                              {d.seats.length ? deltaText(cheapest) : tr("Full")}
+                            </span>
+                            <span className="khmer-safe block text-muted-fg">
+                              {d.seats.length} {tr("free seats")}
+                            </span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+                {target && (
+                  <div>
+                    <FieldLabel required>New Seat</FieldLabel>
+                    <Select
+                      searchable
+                      value={targetSeatId}
+                      onChange={setTargetSeatId}
+                      options={target.seats.map((s: any) => ({
+                        value: s.seat_id,
+                        label: `${s.seat_label} · ${tr(seatClassName(s.seat_class))} · ${deltaText(s.fare_delta)}`,
+                      }))}
+                    />
+                  </div>
+                )}
                 {pendingExchange && (
                   <div className="flex justify-between rounded-xl border border-warning/30 bg-warning-soft p-4 text-sm font-bold text-warning">
-                    <span className="khmer-safe">{tr("Fare Difference to Pay")}</span>
+                    <span className="khmer-safe">{tr("Price Difference to Pay")}</span>
                     <span className="tabular-nums">{formatMoney(pendingExchange.delta, pendingExchange.currency)}</span>
                   </div>
+                )}
+                {pendingExchange && (
+                  <p className="khmer-safe text-xs text-muted-fg">
+                    {tr("You can also pay this in cash at a station counter. Show your booking code there before the seat hold ends.")}
+                  </p>
                 )}
                 <Button
                   variant="primary"
@@ -390,10 +455,10 @@ function ChangeTripContent() {
                 >
                   <Repeat className="h-4 w-4" />
                   {processing
-                    ? tr("Securing Replacement...")
+                    ? tr("Please wait...")
                     : pendingExchange
-                      ? tr("Pay Difference & Reissue Ticket")
-                      : tr("Secure Replacement & Reissue Ticket")}
+                      ? tr("Pay & Change My Ticket")
+                      : tr("Change My Ticket")}
                 </Button>
               </div>
             )}

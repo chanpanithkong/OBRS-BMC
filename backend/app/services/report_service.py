@@ -732,6 +732,17 @@ async def execute_report(
             )
         ).scalars().all()
         accepted_qids = {b.quote_id: b.total for b in bkgs}
+        # A round trip accepted two quotes; each counts with its own amount
+        return_holds = {b.return_hold_id: b.quote_id for b in bkgs if b.return_hold_id}
+        if return_holds:
+            back_quotes = await db.execute(
+                select(Hold.id, Quote.id, Quote.amount)
+                .join(Quote, Quote.id == Hold.quote_id)
+                .where(Hold.id.in_(list(return_holds)))
+            )
+            for hold_id, quote_id, amount in back_quotes.all():
+                accepted_qids[quote_id] = amount
+                accepted_qids[return_holds[hold_id]] -= amount
         trips_map = {
             t.id: t.route_id
             for t in (await db.execute(select(Trip).where(Trip.tenant_id == tid))).scalars().all()

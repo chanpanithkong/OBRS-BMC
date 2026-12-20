@@ -27,6 +27,8 @@ pnpm-debug.log*
 # Environment & Secrets
 .env
 .env.local
+.env.production
+/nginx/certs/
 .env.*.local
 
 # OS & Editor

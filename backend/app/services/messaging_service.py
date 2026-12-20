@@ -16,7 +16,9 @@ from app.models import (
     Contact,
     DeliveryAttempt,
     Message,
+    Notification,
     Preference,
+    Staff,
     Ticket,
 )
 from app.services.gateway_service import deliver_outbound_message
@@ -46,6 +48,68 @@ async def booking_contact(db: AsyncSession, booking_id: Any) -> tuple[str | None
         )
     ).scalar_one_or_none()
     return email, "email"
+
+
+async def queue_booking_message(
+    db: AsyncSession, tenant_id: Any, actor_ref: str, booking_id: Any, purpose_code: str, operation_key: str, body: str
+) -> bool:
+    """Put one service message for a booking in the outbox; the same operation never writes to a passenger twice."""
+    known = (
+        await db.execute(
+            select(Message.id).where(Message.tenant_id == tenant_id, Message.operation_key == operation_key)
+        )
+    ).scalar_one_or_none()
+    if known:
+        return False
+    recipient, channel = await booking_contact(db, booking_id)
+    db.add(
+        Message(
+            tenant_id=tenant_id,
+            created_by=actor_ref,
+            booking_id=booking_id,
+            purpose_code=purpose_code,
+            channel=channel,
+            operation_key=operation_key,
+            delivery_state="queued",
+            recipient=recipient,
+            body_preview=body,
+        )
+    )
+    await db.flush()
+    return True
+
+
+async def notify_roles(
+    db: AsyncSession,
+    tenant_id: Any,
+    roles: tuple[str, ...],
+    title: str,
+    title_km: str,
+    body: str,
+    link_url: str,
+    severity: str = "warning",
+) -> None:
+    """Tell the staff who have to act, and nobody else, that something is waiting for them."""
+    staff_ids = (
+        await db.execute(
+            select(Staff.id).where(
+                Staff.tenant_id == tenant_id, Staff.role_code.in_(roles), Staff.enabled.is_(True)
+            )
+        )
+    ).scalars().all()
+    for staff_id in staff_ids:
+        db.add(
+            Notification(
+                tenant_id=tenant_id,
+                created_by="system:workflow",
+                recipient_staff_id=staff_id,
+                title=title,
+                title_km=title_km,
+                body=body,
+                severity=severity,
+                link_url=link_url,
+            )
+        )
 
 
 async def _promotional_consent_withdrawn(db: AsyncSession, msg: Message) -> bool:

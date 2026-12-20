@@ -134,3 +134,14 @@ export function formatDualMoney(usdAmount: string | number | null | undefined, r
   const khr = Math.round(num * rateKhr);
   return `${formatMoney(num, "USD")} · ៛${khr.toLocaleString("en-US")}`;
 }
+
+/** Clock time in the operator's zone, so a traveler abroad still reads Cambodian time. */
+export function formatClock(iso: string | null | undefined, zone = "Asia/Phnom_Penh"): string {
+  if (!iso) return "—";
+  return new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: zone });
+}
+
+/** Today's date (YYYY-MM-DD) in the operator's zone, moved by a number of days. */
+export function localDate(offsetDays = 0, zone = "Asia/Phnom_Penh"): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: zone }).format(new Date(Date.now() + offsetDays * 86400000));
+}

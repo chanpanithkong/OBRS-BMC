@@ -761,7 +761,7 @@ export function Modal({
         </div>
         <div className="flex-1 overflow-y-auto p-5">{children}</div>
         {footer && (
-          <div className="flex items-center justify-end gap-2.5 border-t border-border bg-muted/30 px-5 py-3.5">
+          <div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-border bg-muted/30 px-5 py-3.5">
             {footer}
           </div>
         )}
@@ -905,4 +905,11 @@ export function PaginationBar({
       </div>
     </div>
   );
+}
+
+/** For the message of a page: an action far down the page must still show its result. */
+export function revealMessage(el: HTMLElement | null) {
+  if (!el) return;
+  const { top, bottom } = el.getBoundingClientRect();
+  if (top < 64 || bottom > window.innerHeight) el.scrollIntoView({ block: "center" });
 }

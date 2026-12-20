@@ -82,6 +82,7 @@ const PUBLIC_PASSENGER_PATHS = [
   "/seats",
   "/checkout/quote",
   "/checkout/pay",
+  "/checkout/return",
   "/my-trips",
   "/my-trips/change",
   "/ticket",

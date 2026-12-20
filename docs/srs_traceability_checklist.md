@@ -43,6 +43,11 @@ The code was read against the SRS and the gaps below were closed. "Test" names t
 | Operational alerts | Late hold expiry and old unmatched captures notify staff | NFR-35, NFR-36 | `test_worker_reports_real_delivery_...` |
 | Imports | Routes, fleet and timetable rows are all validated first, and a replay adds nothing | FR-126, FR-127 | `test_imports_validate_everything_...` |
 | Status changes | Only the Appendix H transitions are possible, and generic create and edit routes cannot set status or totals | Appendix H | `test_generic_routes_do_not_bypass_workflows` |
+| Passenger cancellation | Cancelling opens one refund request and tells finance | FR-092, FR-093 | `test_passenger_cancellation_opens_one_refund_for_review` |
+| Exchange journey | Only the same two stops are offered; a hold on another route is refused | FR-090, FR-091 | `test_exchange_stays_on_the_journey_that_was_sold` |
+| Stranded travelers | Staff move or refund a traveler in one step, with the seat and ticket changed together | FR-108 | `test_supervisor_moves_a_stranded_traveler_in_one_step` |
+| Round trip | Both legs are one booking and one payment, and expire together | — (added) | `test_round_trip_is_one_booking_and_one_payment` |
+| Forgotten password | An emailed code works once and ends old sessions | SEC-08, SEC-27 | `test_forgotten_password_is_reset_with_an_emailed_code` |
 
 ## 3. Closure of Remaining Items (18 December 2026)
 

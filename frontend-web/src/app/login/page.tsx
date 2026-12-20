@@ -5,7 +5,9 @@ import { useRouter } from "next/navigation";
 import { Bus, CheckCircle2, Globe, KeyRound, QrCode, ShieldCheck, Ticket, UserCircle2 } from "lucide-react";
 import { useAuth } from "@/components/auth-provider";
 import { LanguageFlagSwitcher } from "@/components/language-switcher";
-import { Button, FieldLabel, Input, Select } from "@/components/ui";
+import { Button, FieldLabel, Input } from "@/components/ui";
+import { OperatorSelect } from "@/components/operator-select";
+import { PasswordReset, useDemoMode } from "@/components/password-reset";
 import { apiFetch } from "@/lib/api";
 
 export default function PassengerLoginPage() {
@@ -13,6 +15,9 @@ export default function PassengerLoginPage() {
   const { locale, setLocale, tr, applyAuthResponse } = useAuth();
 
   const [tab, setTab] = useState<"account" | "guest">("account");
+  const demo = useDemoMode();
+  const [resetting, setResetting] = useState(false);
+  const [notice, setNotice] = useState("");
   const [operatorCode, setOperatorCode] = useState("PP01");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -72,7 +77,6 @@ export default function PassengerLoginPage() {
         setChallengeId(res.challenge_id);
         if (res.challenge_code_preview) {
           setPreviewHint(res.challenge_code_preview);
-          setChallengeCode(res.challenge_code_preview);
         }
       } else {
         const ver = await apiFetch("/auth/challenge", {
@@ -87,7 +91,7 @@ export default function PassengerLoginPage() {
         applyAuthResponse({
           ...ver,
           principal_type: "guest",
-          user: { email: guestContact, full_name: "Verified Traveler", role_code: "PAX" },
+          user: { email: guestContact, full_name: guestContact, role_code: "PAX" },
         });
         router.push(`/my-trips?pnr=${encodeURIComponent(guestPnr.trim().toUpperCase())}`);
       }
@@ -168,6 +172,7 @@ export default function PassengerLoginPage() {
               })}
             </div>
 
+            {demo && (
             <div className="rounded-2xl border border-border bg-muted/30 p-4">
               <p className="khmer-safe text-xs font-semibold text-muted-fg">{tr("Sample Traveler Account")}</p>
               <button
@@ -194,6 +199,7 @@ export default function PassengerLoginPage() {
                 <span className="khmer-safe text-xs font-semibold text-[#EA580C]">{tr("Sign In")} →</span>
               </button>
             </div>
+            )}
           </div>
         </div>
 
@@ -212,6 +218,22 @@ export default function PassengerLoginPage() {
       {/* Right Passenger Sign-In & Guest Retrieval Form */}
       <div className="flex items-center justify-center p-6 sm:p-10 lg:col-span-6">
         <div className="w-full max-w-md space-y-6 rounded-2xl border border-border bg-card p-6 shadow-xl sm:p-8">
+          {resetting ? (
+            <PasswordReset
+              principalType="passenger"
+              operatorCode={operatorCode}
+              initialEmail={email}
+              onBack={() => setResetting(false)}
+              onDone={(changedEmail) => {
+                setResetting(false);
+                setTab("account");
+                setEmail(changedEmail);
+                setPassword("");
+                setNotice("Password changed. Sign in with the new one.");
+              }}
+            />
+          ) : (
+          <>
           <div>
             <h2 className="khmer-safe text-xl font-bold text-foreground">{tr("Passenger Sign In")}</h2>
             <p className="khmer-safe mt-1 text-xs text-muted-fg">
@@ -248,6 +270,12 @@ export default function PassengerLoginPage() {
             </button>
           </div>
 
+          {notice && !errorMsg && (
+            <div className="khmer-safe rounded-xl border border-success/25 bg-success-soft px-4 py-3 text-xs font-medium text-success">
+              {tr(notice)}
+            </div>
+          )}
+
           {errorMsg && (
             <div className="khmer-safe rounded-xl border border-danger/25 bg-danger-soft px-4 py-3 text-xs font-medium text-danger">
               {errorMsg}
@@ -256,17 +284,7 @@ export default function PassengerLoginPage() {
 
           {tab === "account" ? (
             <form onSubmit={handleLogin} className="space-y-4">
-              <div>
-                <FieldLabel required>Bus Operator</FieldLabel>
-                <Select
-                  value={operatorCode}
-                  onChange={setOperatorCode}
-                  options={[
-                    { value: "PP01", label: "PP01 — ICT BMC Mekong Express Lines" },
-                    { value: "SR02", label: "SR02 — Angkor Heritage Coach Co." },
-                  ]}
-                />
-              </div>
+              <OperatorSelect value={operatorCode} onChange={setOperatorCode} />
               <div>
                 <FieldLabel required>Account Email</FieldLabel>
                 <Input
@@ -274,7 +292,7 @@ export default function PassengerLoginPage() {
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="passenger@pp01.obrs.kh"
+                  placeholder="name@example.com"
                 />
               </div>
               <div>
@@ -286,6 +304,17 @@ export default function PassengerLoginPage() {
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Enter password"
                 />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setErrorMsg("");
+                    setNotice("");
+                    setResetting(true);
+                  }}
+                  className="khmer-safe mt-1.5 text-xs font-semibold text-[#EA580C] hover:underline"
+                >
+                  {tr("Forgot password?")}
+                </button>
               </div>
 
               <Button type="submit" size="lg" disabled={submitting} className="w-full">
@@ -310,12 +339,12 @@ export default function PassengerLoginPage() {
                   required
                   value={guestContact}
                   onChange={(e) => setGuestContact(e.target.value)}
-                  placeholder="passenger@pp01.obrs.kh"
+                  placeholder="name@example.com"
                 />
               </div>
               {challengeId && (
                 <div>
-                  <FieldLabel required>6-Digit Verification Challenge</FieldLabel>
+                  <FieldLabel required>6-Digit Code</FieldLabel>
                   <Input
                     required
                     value={challengeCode}
@@ -324,15 +353,17 @@ export default function PassengerLoginPage() {
                   />
                   {previewHint && (
                     <p className="khmer-safe mt-1 text-[11px] text-info">
-                      {tr("Verification Code")}: <strong className="font-mono">{previewHint}</strong>
+                      {tr("Demo code")}: <strong className="font-mono">{previewHint}</strong>
                     </p>
                   )}
                 </div>
               )}
               <Button type="submit" size="lg" disabled={submitting} className="w-full">
-                {challengeId ? tr("Verify & Open Booking") : tr("Send Retrieval Challenge")}
+                {challengeId ? tr("Verify & Open Booking") : tr("Send Code")}
               </Button>
             </form>
+          )}
+          </>
           )}
         </div>
       </div>

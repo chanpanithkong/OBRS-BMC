@@ -292,17 +292,7 @@ async def test_cash_sale_refund_leaves_the_drawer(client: httpx.AsyncClient):
     )
     assert cancel.status_code == 200 and cancel.json()["refundable_amount"] == "10.00", cancel.text
 
-    intents = (await client.get(f"{API}/payment-intents?page_size=100", headers=hdr(fin))).json()["items"]
-    intent = next(p for p in intents if p["booking_id"] == booking_id)
-    stls = (await client.get(f"{API}/settlements?page_size=100", headers=hdr(fin))).json()["items"]
-    stl = next(s for s in stls if s["intent_id"] == intent["id"])
-    rf = await client.post(
-        f"{API}/refunds/request",
-        json={"settlement_id": stl["id"], "cancel_id": cancel.json()["id"], "operation_key": "cash-rf"},
-        headers=hdr(care),
-    )
-    assert rf.status_code == 200, rf.text
-    rf_id = rf.json()["id"]
+    rf_id = cancel.json()["refunds"][0]["id"]
 
     # Customer care may manage changes but holds no approve right, and a password alone never approves
     assert (await client.post(f"{API}/refunds/{rf_id}/approve", json={}, headers=hdr(care))).status_code == 403
@@ -533,16 +523,19 @@ async def test_cancelled_departure_gives_a_full_refund_path(client: httpx.AsyncC
         f"{API}/reaccommodations/{case['id']}/accept", json={"decision": "decline"}, headers=hdr(sup)
     )
     assert declined.status_code == 200, declined.text
-    intents = (await client.get(f"{API}/payment-intents?page_size=100", headers=hdr(director))).json()["items"]
-    intent = next(p for p in intents if p["booking_id"] == bkg["id"])
-    stls = (await client.get(f"{API}/settlements?page_size=100", headers=hdr(director))).json()["items"]
-    stl = next(s for s in stls if s["intent_id"] == intent["id"])
-    rf = await client.post(
-        f"{API}/refunds/request",
-        json={"settlement_id": stl["id"], "cancel_id": declined.json()["cancellation_id"], "operation_key": "flood"},
-        headers=hdr(guest),
+    assert [(r["status"], r["amount"]) for r in declined.json()["refunds"]] == [("requested", item["fare"])]
+    seen = await _detail(client, guest, bkg["pnr"])
+    assert [(r["status"], r["amount"]) for r in seen["refunds"]] == [("requested", item["fare"])]
+    async with AsyncSessionLocal() as db:
+        told = (
+            await db.execute(
+                select(Message.purpose_code, Message.recipient).where(Message.booking_id == uuid.UUID(bkg["id"]))
+            )
+        ).all()
+    # FR-110: the traveler hears about the cancelled trip and the refund without anyone writing a notice
+    assert {("TRIP_CANCELLED", "stranded@example.com"), ("REFUND_REQUESTED", "stranded@example.com")} <= set(
+        tuple(t) for t in told
     )
-    assert rf.status_code == 200 and rf.json()["amount"] == item["fare"], rf.text
 
     # Everyone else is owed the same choice, including the traveler who had already boarded
     for other in cases:

@@ -135,7 +135,7 @@ export function ContactOtpVerifier({
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <p className="khmer-safe text-sm font-bold text-foreground">
-                  {channel === "email" ? tr("Email OTP Confirmed") : tr("Phone SMS OTP Confirmed")}
+                  {channel === "email" ? tr("Email confirmed") : tr("Phone number confirmed")}
                 </p>
                 <Badge tone="success" dot>
                   Verified
@@ -169,7 +169,7 @@ export function ContactOtpVerifier({
         <div className="flex items-center gap-2">
           <ShieldCheck className="h-4 w-4 text-primary" />
           <p className="khmer-safe text-sm font-bold text-foreground">
-            {tr("Confirm Contact with 6-Digit OTP")}
+            {tr("Confirm Your Contact")}
           </p>
         </div>
 
@@ -184,7 +184,7 @@ export function ContactOtpVerifier({
             }`}
           >
             <Mail className="h-3.5 w-3.5" />
-            {tr("Email OTP")}
+            {tr("Email")}
           </button>
           <button
             type="button"
@@ -196,7 +196,7 @@ export function ContactOtpVerifier({
             }`}
           >
             <Phone className="h-3.5 w-3.5" />
-            {tr("Phone SMS OTP")}
+            {tr("Phone")}
           </button>
         </div>
       </div>
@@ -224,7 +224,7 @@ export function ContactOtpVerifier({
                 setPreviewCode("");
               }
             }}
-            placeholder={channel === "email" ? "traveler@obrs.kh" : "+855 12 345 678"}
+            placeholder={channel === "email" ? "name@example.com" : "+855 ..."}
           />
           <Button
             type="button"
@@ -235,10 +235,10 @@ export function ContactOtpVerifier({
           >
             <RefreshCw className={`h-3.5 w-3.5 ${sending ? "animate-spin" : ""}`} />
             {cooldown > 0
-              ? `${tr("Resend")} (${cooldown}s)`
+              ? `${tr("Send Again")} (${cooldown}s)`
               : challengeId
-                ? tr("Resend OTP")
-                : tr("Send OTP")}
+                ? tr("Send Again")
+                : tr("Send Code")}
           </Button>
         </div>
       </div>
@@ -279,7 +279,7 @@ export function ContactOtpVerifier({
               className="shrink-0"
             >
               <KeyRound className="h-3.5 w-3.5" />
-              {verifying ? tr("Verifying...") : tr("Confirm OTP")}
+              {verifying ? tr("Verifying...") : tr("Confirm Code")}
             </Button>
           </div>
         </div>

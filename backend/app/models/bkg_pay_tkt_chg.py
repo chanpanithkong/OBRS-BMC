@@ -18,6 +18,8 @@ class Booking(DocMixin, Base):
     origin_service_date: Mapped[date] = mapped_column(Date, index=True, nullable=False)
     hold_id: Mapped[uuid.UUID] = mapped_column(GUID(), ForeignKey("holds.id"), index=True, nullable=False)
     quote_id: Mapped[uuid.UUID] = mapped_column(GUID(), ForeignKey("quotes.id"), index=True, nullable=False)
+    # Round trip: the second leg is held and priced on its own, then paid and confirmed with the first under one PNR
+    return_hold_id: Mapped[uuid.UUID | None] = mapped_column(GUID(), ForeignKey("holds.id"), index=True, nullable=True)
     pnr: Mapped[str] = mapped_column(Text, index=True, nullable=False)
     currency: Mapped[str] = mapped_column(Text, default="USD", nullable=False)
     total: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)

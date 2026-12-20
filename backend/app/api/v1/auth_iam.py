@@ -5,8 +5,8 @@ import secrets
 from typing import Any
 import uuid
 
-from fastapi import APIRouter, Body, Depends, Request
-from sqlalchemy import select, update
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, Request
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -39,6 +39,9 @@ from app.services.common import assert_row_version, record_audit_event, serializ
 from app.services.gateway_service import deliver_outbound_message
 
 router = APIRouter()
+
+PASSWORD_RESET = "password_reset"
+RESET_CODE_LIMIT = 5  # codes per e-mail in 15 minutes: with 5 tries each, guessing one is hopeless
 
 
 async def _issue_session_tokens(
@@ -264,6 +267,8 @@ async def auth_challenge(
     challenge_id = payload.get("challenge_id")
     code = payload.get("code")
     now = utc_now()
+    if action == PASSWORD_RESET:
+        raise unprocessable("INVALID_ACTION", "Use the password reset page for this")
 
     # Step 2: Verify submitted challenge code
     if challenge_id and code:
@@ -275,7 +280,13 @@ async def auth_challenge(
                 )
             )
         ).scalar_one_or_none()
-        if not ch or ch.consumed_at is not None or (ensure_utc(ch.expires_at) or now) <= now:
+        # A password code must never open a guest session
+        if (
+            not ch
+            or ch.purpose_action == PASSWORD_RESET
+            or ch.consumed_at is not None
+            or (ensure_utc(ch.expires_at) or now) <= now
+        ):
             raise unauthorized("CHALLENGE_EXPIRED", "Challenge expired or already used")
         if ch.attempts >= 5:
             raise too_many_requests("CHALLENGE_RATE_LIMITED", "Maximum verification attempts exceeded")
@@ -537,6 +548,136 @@ async def auth_change_password(
     target.password_hash = hash_password(new_pw)
     target.row_version += 1
     await record_audit_event(db, ctx.tenant_id, ctx.actor_ref, "PASSWORD_CHANGED", ctx.actor_ref)
+    await db.commit()
+    return {"status": "updated"}
+
+
+async def _reset_target(db: AsyncSession, tenant_id: uuid.UUID, kind: str, email: str) -> Staff | Account | None:
+    if kind == "staff":
+        return (
+            await db.execute(
+                select(Staff).where(Staff.tenant_id == tenant_id, Staff.email == email, Staff.enabled.is_(True))
+            )
+        ).scalar_one_or_none()
+    return (
+        await db.execute(select(Account).where(Account.tenant_id == tenant_id, Account.email == email))
+    ).scalar_one_or_none()
+
+
+@router.post("/auth/password/forgot")
+async def auth_forgot_password(
+    background: BackgroundTasks,
+    payload: dict[str, Any] = Body(...),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Send a one-time reset code. The answer is the same whether or not the e-mail has an account (SEC-27)."""
+    operator_code = str(payload.get("operator_code") or "PP01").strip().upper()
+    tenant_id = await resolve_public_tenant_id(db, None, operator_code)
+    email = str(payload.get("email") or "").strip().lower()
+    kind = "staff" if str(payload.get("principal_type") or "").lower() == "staff" else "passenger"
+    if "@" not in email:
+        raise unprocessable("EMAIL_REQUIRED", "Enter the e-mail address of your account")
+    now = utc_now()
+    recent = (
+        await db.execute(
+            select(func.count(GuestChallenge.id)).where(
+                GuestChallenge.tenant_id == tenant_id,
+                GuestChallenge.contact_value == email,
+                GuestChallenge.purpose_action == PASSWORD_RESET,
+                GuestChallenge.created_at > now - timedelta(minutes=15),
+            )
+        )
+    ).scalar_one()
+    if recent >= RESET_CODE_LIMIT:
+        raise too_many_requests("RESET_RATE_LIMITED", "Too many codes requested; try again in 15 minutes")
+
+    target = await _reset_target(db, tenant_id, kind, email)
+    code = f"{secrets.randbelow(900000) + 100000}"
+    ch = GuestChallenge(
+        tenant_id=tenant_id,
+        created_by=f"public:{PASSWORD_RESET}:{kind}",
+        contact_value=email,
+        channel="email",
+        purpose_action=PASSWORD_RESET,
+        code_digest=sha256_hex(code),
+        expires_at=now + timedelta(minutes=10),
+    )
+    db.add(ch)
+    await db.commit()
+    if target:
+        # Sent after the response, so its timing does not reveal that the account exists
+        background.add_task(
+            deliver_outbound_message,
+            channel="email",
+            recipient=email,
+            subject="ICT BMC OBRS password reset",
+            body=f"Your password reset code is {code}. It is valid for 10 minutes. "
+            "If you did not ask for it, ignore this message; your password has not changed.",
+        )
+    res: dict[str, Any] = {
+        "challenge_id": str(ch.id),
+        "status": "code_sent_if_account_exists",
+        "expires_at": ch.expires_at.isoformat(),
+    }
+    if settings.ENVIRONMENT != "production" and target:
+        res["challenge_code_preview"] = code
+    return res
+
+
+@router.post("/auth/password/reset")
+async def auth_reset_password(
+    payload: dict[str, Any] = Body(...),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Set a new password with the e-mailed code, end every session and lift a lockout. 2FA stays as it was."""
+    operator_code = str(payload.get("operator_code") or "PP01").strip().upper()
+    tenant_id = await resolve_public_tenant_id(db, None, operator_code)
+    new_pw = str(payload.get("new_password") or "")
+    if len(new_pw) < 8:
+        raise bad_request("WEAK_PASSWORD", "New password must be at least 8 characters")
+    try:
+        challenge_id = uuid.UUID(str(payload.get("challenge_id")))
+    except ValueError:
+        raise unprocessable("CHALLENGE_REQUIRED", "Ask for a reset code first")
+    now = utc_now()
+    ch = (
+        await db.execute(
+            select(GuestChallenge)
+            .where(
+                GuestChallenge.id == challenge_id,
+                GuestChallenge.tenant_id == tenant_id,
+                GuestChallenge.purpose_action == PASSWORD_RESET,
+            )
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if not ch or ch.consumed_at is not None or (ensure_utc(ch.expires_at) or now) <= now:
+        raise unauthorized("CHALLENGE_EXPIRED", "This code has expired; ask for a new one")
+    if ch.attempts >= 5:
+        raise too_many_requests("CHALLENGE_RATE_LIMITED", "Too many wrong codes; ask for a new one")
+    ch.attempts += 1
+    target = await _reset_target(db, tenant_id, ch.created_by.rsplit(":", 1)[-1], ch.contact_value)
+    if target is None or not secrets.compare_digest(
+        ch.code_digest, sha256_hex(str(payload.get("code") or "").strip())
+    ):
+        await db.commit()
+        raise unauthorized("INVALID_CHALLENGE_CODE", "Incorrect verification code")
+
+    ch.consumed_at = now
+    target.password_hash = hash_password(new_pw)
+    target.row_version += 1
+    is_staff_account = isinstance(target, Staff)
+    if is_staff_account:
+        target.failed_attempts = 0
+        target.locked_until = None
+    owner = Session.staff_id if is_staff_account else Session.passenger_id
+    await db.execute(
+        update(Session)
+        .where(Session.tenant_id == tenant_id, owner == target.id, Session.revoked_at.is_(None))
+        .values(revoked_at=now)
+    )
+    ref = f"{'staff' if is_staff_account else 'account'}:{target.id}"
+    await record_audit_event(db, tenant_id, ref, "PASSWORD_RESET", ref, "Reset with an e-mailed code")
     await db.commit()
     return {"status": "updated"}
 

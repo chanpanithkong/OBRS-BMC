@@ -583,13 +583,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Top Enterprise Single-Line Header */}
-        <header className="sticky top-0 z-30 flex h-16 flex-nowrap items-center justify-between gap-3 border-b border-border bg-card/95 px-4 backdrop-blur-xs sm:px-6">
+        <header className="sticky top-0 z-30 flex h-16 flex-nowrap items-center justify-between gap-2 border-b border-border bg-card/95 px-3 sm:gap-3 backdrop-blur-xs sm:px-6">
           <div className="flex min-w-0 flex-nowrap items-center gap-2.5">
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
               aria-label={tr("Open Menu")}
-              className="rounded-lg border border-border p-2 text-muted-fg hover:bg-muted lg:hidden"
+              className="shrink-0 rounded-lg border border-border p-2 text-muted-fg hover:bg-muted lg:hidden"
             >
               <Menu className="h-4 w-4" />
             </button>
@@ -612,10 +612,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <button
                 type="button"
                 onClick={() => setCmdOpen(true)}
+                aria-label={tr("Search screens, PNRs...")}
                 className="khmer-safe flex h-9 min-w-0 flex-nowrap items-center gap-2 rounded-xl border border-border bg-muted/40 px-3 text-xs text-muted-fg transition-colors hover:border-primary/40 hover:text-foreground sm:w-60 lg:w-64"
               >
                 <Search className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate whitespace-nowrap">{tr("Search screens, PNRs...")}</span>
+                <span className="hidden truncate whitespace-nowrap sm:inline">{tr("Search screens, PNRs...")}</span>
                 <kbd className="ml-auto hidden shrink-0 whitespace-nowrap rounded border border-border bg-card px-1.5 py-0.5 text-[10px] font-semibold text-muted-fg xl:inline-block">
                   Ctrl+K
                 </kbd>
@@ -623,10 +624,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </Tooltip>
           </div>
 
-          <div className="flex shrink-0 flex-nowrap items-center gap-2 sm:gap-2.5">
+          <div className="flex shrink-0 flex-nowrap items-center gap-1.5 sm:gap-2.5">
             {/* Quick Create Popover */}
             {authenticated && principalType === "staff" && (
-              <div className="relative">
+              <div className="relative hidden sm:block">
                 <Tooltip content={tr("Quick Create")} side="bottom">
                   <button
                     ref={quickBtnRef}
@@ -677,9 +678,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     ref={stationBtnRef}
                     type="button"
                     onClick={() => setStationOpen((v) => !v)}
-                    className="khmer-safe inline-flex h-9 shrink-0 flex-nowrap items-center gap-2 whitespace-nowrap rounded-full border border-border bg-card px-3 text-xs font-medium text-foreground transition-colors hover:border-primary/40"
+                    className="khmer-safe inline-flex h-9 shrink-0 flex-nowrap items-center gap-2 whitespace-nowrap rounded-full border border-border bg-card px-2 text-xs font-medium text-foreground transition-colors hover:border-primary/40 sm:px-3"
                   >
-                    <Building2 className="h-3.5 w-3.5 shrink-0 text-primary" />
+                    <Building2 className="hidden h-3.5 w-3.5 shrink-0 text-primary sm:block" />
                     <span className="shrink-0 rounded bg-accent px-1.5 py-0.5 text-[10px] font-bold text-primary">
                       {activeStation?.code || "PP"}
                     </span>
@@ -695,7 +696,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   <div
                     ref={stationMenuRef}
                     role="listbox"
-                    className="absolute right-0 mt-2 w-72 rounded-xl border border-border bg-card p-1.5 shadow-xl"
+                    className="max-sm:fixed max-sm:inset-x-3 max-sm:top-16 max-sm:w-auto absolute right-0 mt-2 w-72 rounded-xl border border-border bg-card p-1.5 shadow-xl"
                   >
                     <p className="khmer-safe px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-fg">
                       {tr("Active Terminal Scope")}
@@ -771,7 +772,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 {notifOpen && (
                   <div
                     ref={notifMenuRef}
-                    className="absolute right-0 mt-2 w-80 rounded-xl border border-border bg-card shadow-xl"
+                    className="max-sm:fixed max-sm:inset-x-3 max-sm:top-16 max-sm:w-auto absolute right-0 mt-2 w-80 rounded-xl border border-border bg-card shadow-xl"
                   >
                     <div className="flex items-center justify-between border-b border-border px-4 py-3">
                       <span className="khmer-safe text-xs font-bold text-foreground">{tr("Notifications")}</span>
@@ -824,7 +825,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     ref={userBtnRef}
                     type="button"
                     onClick={() => setUserOpen((v) => !v)}
-                    className="flex h-9 shrink-0 flex-nowrap items-center gap-2 whitespace-nowrap rounded-full border border-border bg-card py-1 pl-1.5 pr-3 text-xs font-medium text-foreground hover:border-primary/40"
+                    className="flex h-9 shrink-0 flex-nowrap items-center gap-2 whitespace-nowrap rounded-full border border-border bg-card p-1 text-xs sm:pl-1.5 sm:pr-3 font-medium text-foreground hover:border-primary/40"
                   >
                     <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-bold text-primary-fg">
                       {(user?.full_name || user?.email || "U")[0].toUpperCase()}
@@ -832,14 +833,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     <span className="hidden max-w-28 truncate whitespace-nowrap md:inline">
                       {user?.full_name || user?.email}
                     </span>
-                    <Badge tone={mfaVerified ? "success" : "primary"}>{roleCode}</Badge>
+                    <span className="hidden sm:inline">
+                      <Badge tone={mfaVerified ? "success" : "primary"}>{roleCode}</Badge>
+                    </span>
                   </button>
                 </Tooltip>
 
                 {userOpen && (
                   <div
                     ref={userMenuRef}
-                    className="absolute right-0 mt-2 w-72 rounded-2xl border border-border bg-card p-3 shadow-2xl"
+                    className="max-sm:fixed max-sm:inset-x-3 max-sm:top-16 max-sm:w-auto absolute right-0 mt-2 w-72 rounded-2xl border border-border bg-card p-3 shadow-2xl"
                   >
                     <div className="border-b border-border pb-3">
                       <p className="khmer-safe truncate text-sm font-bold text-foreground">

@@ -5,9 +5,12 @@ import { useRouter } from "next/navigation";
 import { Bus, Globe, ShieldCheck, Sparkles } from "lucide-react";
 import { useAuth } from "@/components/auth-provider";
 import { LanguageFlagSwitcher } from "@/components/language-switcher";
-import { Badge, Button, FieldLabel, Input, Select } from "@/components/ui";
+import { Badge, Button, FieldLabel, Input } from "@/components/ui";
+import { OperatorSelect } from "@/components/operator-select";
+import { PasswordReset, useDemoMode } from "@/components/password-reset";
 import { apiFetch } from "@/lib/api";
 
+const DEMO_PASSWORD = "Obrs@2026!";
 const STAFF_ACCOUNTS = [
   { role: "SYS", label: "Operations Director", email: "director@pp01.obrs.kh", mfa: true },
   { role: "ADM", label: "Operator Administrator", email: "admin@pp01.obrs.kh", mfa: true },
@@ -27,10 +30,13 @@ export default function AdminLoginPage() {
   const { locale, setLocale, tr, applyAuthResponse } = useAuth();
 
   const [operatorCode, setOperatorCode] = useState("PP01");
-  const [email, setEmail] = useState("director@pp01.obrs.kh");
-  const [password, setPassword] = useState("Obrs@2026!");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [totpCode, setTotpCode] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const demo = useDemoMode();
+  const [resetting, setResetting] = useState(false);
+  const [notice, setNotice] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
 
   const syncTotp = async () => {
@@ -42,7 +48,7 @@ export default function AdminLoginPage() {
     }
   };
 
-  const handleLogin = async (e?: React.FormEvent, overrideEmail?: string, useMfa?: boolean) => {
+  const handleLogin = async (e?: React.FormEvent, demoEmail?: string, useMfa?: boolean) => {
     if (e) e.preventDefault();
     setErrorMsg("");
     setSubmitting(true);
@@ -57,9 +63,9 @@ export default function AdminLoginPage() {
         method: "POST",
         skipAuth: true,
         body: JSON.stringify({
-          operator_code: operatorCode,
-          email: overrideEmail || email,
-          password,
+          operator_code: demoEmail ? "PP01" : operatorCode,
+          email: demoEmail || email,
+          password: demoEmail ? DEMO_PASSWORD : password,
           totp_code: codeToSend || undefined,
         }),
       });
@@ -83,7 +89,7 @@ export default function AdminLoginPage() {
         <div>
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
-              <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-primary text-primary-fg shadow-md">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-primary text-primary-fg shadow-md">
                 <Bus className="h-6 w-6" />
               </div>
               <div>
@@ -98,6 +104,7 @@ export default function AdminLoginPage() {
             <LanguageFlagSwitcher />
           </div>
 
+          {demo && (
           <div className="mt-8">
             <div className="mb-3 flex items-center gap-2">
               <Sparkles className="h-4 w-4 text-primary" />
@@ -117,7 +124,7 @@ export default function AdminLoginPage() {
                   onClick={() => {
                     setOperatorCode("PP01");
                     setEmail(acc.email);
-                    setPassword("Obrs@2026!");
+                    setPassword(DEMO_PASSWORD);
                     handleLogin(undefined, acc.email, acc.mfa);
                   }}
                   className="flex items-start justify-between gap-2 rounded-xl border border-border bg-background p-3 text-left transition-all hover:border-primary hover:bg-accent/40"
@@ -136,6 +143,7 @@ export default function AdminLoginPage() {
               ))}
             </div>
           </div>
+          )}
         </div>
 
         <div className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4 text-xs text-muted-fg">
@@ -147,6 +155,21 @@ export default function AdminLoginPage() {
       {/* Right Staff Authentication Form */}
       <div className="flex items-center justify-center p-6 sm:p-10 lg:col-span-5">
         <div className="w-full max-w-md space-y-6 rounded-2xl border border-border bg-card p-6 shadow-xl sm:p-8">
+          {resetting ? (
+            <PasswordReset
+              principalType="staff"
+              operatorCode={operatorCode}
+              initialEmail={email}
+              onBack={() => setResetting(false)}
+              onDone={(changedEmail) => {
+                setResetting(false);
+                setEmail(changedEmail);
+                setPassword("");
+                setNotice("Password changed. Sign in with the new one.");
+              }}
+            />
+          ) : (
+          <>
           <div>
             <h2 className="khmer-safe text-xl font-bold text-foreground">
               {tr("Staff & Operator Sign In")}
@@ -156,6 +179,12 @@ export default function AdminLoginPage() {
             </p>
           </div>
 
+          {notice && !errorMsg && (
+            <div className="khmer-safe rounded-xl border border-success/25 bg-success-soft px-4 py-3 text-xs font-medium text-success">
+              {tr(notice)}
+            </div>
+          )}
+
           {errorMsg && (
             <div className="khmer-safe rounded-xl border border-danger/25 bg-danger-soft px-4 py-3 text-xs font-medium text-danger">
               {errorMsg}
@@ -163,17 +192,7 @@ export default function AdminLoginPage() {
           )}
 
           <form onSubmit={handleLogin} className="space-y-4">
-            <div>
-              <FieldLabel required>Operator Tenant</FieldLabel>
-              <Select
-                value={operatorCode}
-                onChange={setOperatorCode}
-                options={[
-                  { value: "PP01", label: "PP01 — ICT BMC Mekong Express Lines" },
-                  { value: "SR02", label: "SR02 — Angkor Heritage Coach Co." },
-                ]}
-              />
-            </div>
+            <OperatorSelect value={operatorCode} onChange={setOperatorCode} />
             <div>
               <FieldLabel required>Staff Email</FieldLabel>
               <Input
@@ -181,7 +200,7 @@ export default function AdminLoginPage() {
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="director@pp01.obrs.kh"
+                placeholder="name@example.com"
               />
             </div>
             <div>
@@ -193,24 +212,37 @@ export default function AdminLoginPage() {
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Enter password"
               />
+              <button
+                type="button"
+                onClick={() => {
+                  setErrorMsg("");
+                  setNotice("");
+                  setResetting(true);
+                }}
+                className="khmer-safe mt-1.5 text-xs font-semibold text-primary hover:underline"
+              >
+                {tr("Forgot password?")}
+              </button>
             </div>
             <div>
               <div className="mb-1 flex items-center justify-between">
                 <span className="khmer-safe text-xs font-semibold text-foreground">
-                  {tr("TOTP 2FA Code (Privileged Roles)")}
+                  {tr("6-digit code from your authenticator app")}
                 </span>
-                <button
-                  type="button"
-                  onClick={syncTotp}
-                  className="khmer-safe text-[11px] font-semibold text-primary hover:underline"
-                >
-                  {tr("Sync Authenticator Code")}
-                </button>
+                {demo && (
+                  <button
+                    type="button"
+                    onClick={syncTotp}
+                    className="khmer-safe text-[11px] font-semibold text-primary hover:underline"
+                  >
+                    {tr("Fill in demo code")}
+                  </button>
+                )}
               </div>
               <Input
                 value={totpCode}
                 onChange={(e) => setTotpCode(e.target.value)}
-                placeholder="6-digit authenticator code"
+                placeholder="Only if your account uses one"
                 maxLength={6}
               />
             </div>
@@ -220,6 +252,8 @@ export default function AdminLoginPage() {
               {submitting ? tr("Verifying...") : tr("Sign In to Console")}
             </Button>
           </form>
+          </>
+          )}
         </div>
       </div>
     </div>

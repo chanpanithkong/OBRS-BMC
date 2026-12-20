@@ -22,8 +22,10 @@ import {
   Select,
   StatCard,
   TableEmpty,
+  revealMessage,
 } from "@/components/ui";
 import { apiFetch, fetchDeskReference } from "@/lib/api";
+import { CameraScanner } from "@/components/camera-scanner";
 import { useBarcodeScanner } from "@/lib/use-barcode-scanner";
 
 export default function GateBoardingDeskPage() {
@@ -151,7 +153,8 @@ export default function GateBoardingDeskPage() {
     }
   };
 
-  const handleGenerateManifest = async () => {
+  /** quiet: after a scan the result of the scan is the message, and nothing may scroll the camera away */
+  const handleGenerateManifest = async (quiet = false) => {
     if (!selectedTripId || !selectedCallId) return;
     setBusy(true);
     setBanner(null);
@@ -161,7 +164,7 @@ export default function GateBoardingDeskPage() {
         body: JSON.stringify({ trip_id: selectedTripId, call_id: selectedCallId, offline_mode: false }),
       });
       await loadAll();
-      setBanner({ tone: "success", text: tr("Live boarding manifest refreshed.") });
+      if (!quiet) setBanner({ tone: "success", text: tr("Live boarding manifest refreshed.") });
     } catch (err: any) {
       setBanner({ tone: "danger", text: err?.message || "Failed to generate manifest" });
     } finally {
@@ -193,21 +196,26 @@ export default function GateBoardingDeskPage() {
         const isOk = outcome === "BOARDED" || outcome === "ACCEPTED";
         setLastScan({
           ok: isOk,
-          outcome,
-          detail: res.ticket?.serial || res.message || outcome,
-          seat: res.ticket?.snapshot?.seat_label,
-          passenger: res.ticket?.snapshot?.traveler_name,
+          outcome: isOk ? "Boarded" : "Do Not Board",
+          detail:
+            outcome === "WRONG_TRIP"
+              ? `${tr("This ticket is for another bus")}: ${res.service_code || ""} · ${res.service_date || ""}`
+              : outcome === "WRONG_STOP"
+                ? `${tr("This ticket boards at another stop")}: ${tr(res.from_station_name || "")}`
+                : "",
+          seat: res.seat_label,
+          passenger: res.traveler_name,
         });
         setManualToken("");
-        await handleGenerateManifest();
+        await handleGenerateManifest(true);
       } catch (err: any) {
         setLastScan({
           ok: false,
-          outcome: "REJECTED",
+          outcome: "Do Not Board",
           detail: err?.message || "Invalid or expired boarding QR credential",
         });
         // Often refused because the passenger boarded at another gate or cancelled: show that in the list
-        await handleGenerateManifest();
+        await handleGenerateManifest(true);
       } finally {
         setBusy(false);
       }
@@ -253,15 +261,15 @@ export default function GateBoardingDeskPage() {
     <div className="space-y-6">
       <PageHeader
         icon={<QrCode className="h-5 w-5" />}
-        title="Gate Boarding & QR Scanner Desk"
-        subtitle="Hardware HID barcode scanner ready · Verify opaque QR passes and track live coach boarding"
+        title="Boarding"
+        subtitle="Scan tickets and see who is on the bus"
         action={
           <div className="flex flex-wrap gap-2">
             <Button variant="outline" size="sm" onClick={loadAll} disabled={loading}>
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
               {tr("Refresh")}
             </Button>
-            <Button variant="primary" size="sm" onClick={handleGenerateManifest} disabled={busy || !selectedTripId}>
+            <Button variant="primary" size="sm" onClick={() => handleGenerateManifest()} disabled={busy || !selectedTripId}>
               <ClipboardCheck className="h-3.5 w-3.5" />
               {tr("Refresh Manifest")}
             </Button>
@@ -281,7 +289,7 @@ export default function GateBoardingDeskPage() {
         <StatCard
           label="Scanner Device"
           value={selectedDeviceId ? tr("Assigned") : tr("Auto-Assign")}
-          subvalue="HID Keyboard-Wedge Ready"
+          subvalue="Camera or USB scanner"
           icon={<Smartphone className="h-5 w-5" />}
           accent={selectedDeviceId ? "success" : "info"}
         />
@@ -294,8 +302,8 @@ export default function GateBoardingDeskPage() {
         />
         <StatCard
           label="Last Scan Status"
-          value={lastScan ? lastScan.outcome : tr("Ready")}
-          subvalue={lastScan ? lastScan.detail : "Scan QR pass to board"}
+          value={tr(lastScan ? lastScan.outcome : "Ready")}
+          subvalue={lastScan ? lastScan.passenger || lastScan.detail : "Scan QR pass to board"}
           icon={<ScanLine className="h-5 w-5" />}
           accent={lastScan ? (lastScan.ok ? "success" : "danger") : "info"}
         />
@@ -303,6 +311,9 @@ export default function GateBoardingDeskPage() {
 
       {banner && (
         <div
+          key={banner.text}
+          ref={revealMessage}
+          role="status"
           className={`khmer-safe rounded-xl border px-4 py-3 text-xs font-medium ${
             banner.tone === "success"
               ? "border-success/25 bg-success-soft text-success"
@@ -318,8 +329,8 @@ export default function GateBoardingDeskPage() {
       {/* Main Split: Scanner & Instant Feedback (Left) + Passenger Manifest Roster (Right) */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <Section
-          title="1. Gate Scanner & QR Verification"
-          description="Use a USB/Bluetooth QR scanner anywhere on this screen or paste a ticket credential below"
+          title="1. Scan Tickets"
+          description="Use this phone's camera, or a USB or Bluetooth scanner"
           className="lg:col-span-5"
         >
           <div className="space-y-4">
@@ -342,32 +353,10 @@ export default function GateBoardingDeskPage() {
               />
             </div>
 
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (manualToken.trim()) submitScan({ opaque_credential: manualToken.trim() });
-              }}
-              className="space-y-3 rounded-xl border border-border bg-muted/20 p-4"
-            >
-              <FieldLabel>QR Token / Ticket Credential</FieldLabel>
-              <div className="flex gap-2">
-                <Input
-                  value={manualToken}
-                  onChange={(e) => setManualToken(e.target.value)}
-                  placeholder="Scan QR or paste opaque token..."
-                  className="font-mono text-xs"
-                />
-                <Button type="submit" variant="primary" disabled={busy || !manualToken.trim()}>
-                  <ScanLine className="h-4 w-4" />
-                  {tr("Board")}
-                </Button>
-              </div>
-            </form>
-
-            {/* Big High-Contrast Gate Verdict Card */}
             {lastScan && (
               <div
-                className={`rounded-2xl border-2 p-5 ${
+                role="status"
+                className={`rounded-2xl border-2 p-4 ${
                   lastScan.ok
                     ? "border-success bg-success-soft text-success"
                     : "border-danger bg-danger-soft text-danger"
@@ -380,17 +369,42 @@ export default function GateBoardingDeskPage() {
                     <XCircle className="h-8 w-8 shrink-0" />
                   )}
                   <div>
-                    <p className="text-lg font-black tracking-tight">{lastScan.outcome}</p>
+                    <p className="khmer-safe text-lg font-black tracking-tight">{tr(lastScan.outcome)}</p>
                     {lastScan.passenger && (
                       <p className="khmer-safe text-sm font-bold text-foreground">
                         {lastScan.passenger} {lastScan.seat ? `· ${tr("Seat")} ${lastScan.seat}` : ""}
                       </p>
                     )}
-                    <p className="mt-0.5 font-mono text-xs opacity-90">{lastScan.detail}</p>
+                    {lastScan.detail && <p className="khmer-safe mt-0.5 text-xs opacity-90">{lastScan.detail}</p>}
                   </div>
                 </div>
               </div>
             )}
+            <CameraScanner paused={busy} onScan={(code) => submitScan({ opaque_credential: code })} />
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (manualToken.trim()) submitScan({ opaque_credential: manualToken.trim() });
+              }}
+              className="space-y-3 rounded-xl border border-border bg-muted/20 p-4"
+            >
+              <FieldLabel>Ticket Code</FieldLabel>
+              <div className="flex gap-2">
+                <Input
+                  value={manualToken}
+                  onChange={(e) => setManualToken(e.target.value)}
+                  placeholder="Scan or type the ticket code"
+                  className="font-mono text-xs"
+                />
+                <Button type="submit" variant="primary" disabled={busy || !manualToken.trim()}>
+                  <ScanLine className="h-4 w-4" />
+                  {tr("Board")}
+                </Button>
+              </div>
+            </form>
+
+            {/* Big High-Contrast Gate Verdict Card */}
           </div>
         </Section>
 

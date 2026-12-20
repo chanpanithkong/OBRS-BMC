@@ -22,6 +22,8 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/components/auth-provider";
 import { ChoiceInput } from "@/components/choice-input";
+import { ReaccommodationDialog } from "@/components/reaccommodation-dialog";
+import { useRecordLabels } from "@/components/record-ui";
 import {
   Badge,
   Button,
@@ -34,6 +36,7 @@ import {
   StatCard,
   statusToTone,
   TableEmpty,
+  revealMessage,
 } from "@/components/ui";
 import { apiFetch, fetchDeskReference, formatDualMoney, formatMoney } from "@/lib/api";
 
@@ -74,6 +77,7 @@ export default function StationSupervisorDeskPage() {
   });
 
   const [swapModal, setSwapModal] = useState(false);
+  const [helpCaseId, setHelpCaseId] = useState<string | null>(null);
   const [swapForm, setSwapForm] = useState({ trip_id: "", old_vehicle_id: "", new_vehicle_id: "" });
 
   const [selectedManifestId, setSelectedManifestId] = useState<string>("");
@@ -148,6 +152,11 @@ export default function StationSupervisorDeskPage() {
   const flaggedClosings = useMemo(() => closings.filter((c) => c.variance_flagged), [closings]);
   const openIncidents = useMemo(() => incidents.filter((i) => i.status === "open"), [incidents]);
   const pendingRefunds = useMemo(() => refunds.filter((r) => r.status === "requested"), [refunds]);
+  const openCases = useMemo(
+    () => reaccommodations.filter((c) => c.outcome_code === "PENDING_REVIEW"),
+    [reaccommodations]
+  );
+  const caseLabels = useRecordLabels(openCases);
   const selectedManifest = useMemo(
     () => manifests.find((m) => m.id === selectedManifestId) || manifests[0] || null,
     [manifests, selectedManifestId]
@@ -341,6 +350,9 @@ export default function StationSupervisorDeskPage() {
 
       {banner && (
         <div
+          key={banner.text}
+          ref={revealMessage}
+          role="status"
           className={`khmer-safe rounded-xl border px-4 py-3 text-xs font-medium ${
             banner.tone === "success"
               ? "border-success/25 bg-success-soft text-success"
@@ -586,20 +598,30 @@ export default function StationSupervisorDeskPage() {
                 })
               )}
 
-              {reaccommodations.length > 0 && (
-                <div className="rounded-xl border border-border bg-muted/20 p-3.5">
+              {openCases.length > 0 && (
+                <div className="space-y-2 rounded-xl border border-warning/50 bg-warning-soft/30 p-3.5">
                   <p className="khmer-safe text-xs font-bold text-foreground">
-                    {tr("Reaccommodation Cases")}: {reaccommodations.length}
+                    {tr("Passengers without a bus")}: {openCases.length}
                   </p>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="mt-2"
-                    onClick={() => router.push("/ops/reaccommodations")}
-                  >
-                    {tr("Open Reaccommodation Queue")}
-                    <ArrowRight className="h-3.5 w-3.5" />
-                  </Button>
+                  {openCases.slice(0, 8).map((c) => (
+                    <div
+                      key={c.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card p-2.5"
+                    >
+                      <span className="khmer-safe min-w-0 text-xs font-semibold text-foreground">
+                        {caseLabels["booking-items"]?.[c.item_id] || "…"}
+                      </span>
+                      <Button size="sm" variant="primary" onClick={() => setHelpCaseId(c.id)}>
+                        {tr("New Bus or Refund")}
+                      </Button>
+                    </div>
+                  ))}
+                  {openCases.length > 8 && (
+                    <Button size="sm" variant="outline" onClick={() => router.push("/ops/reaccommodations")}>
+                      {tr("See All")}
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </Button>
+                  )}
                 </div>
               )}
             </div>
@@ -635,7 +657,7 @@ export default function StationSupervisorDeskPage() {
                       {formatDualMoney(rf.amount, rate)}
                     </p>
                     <p className="mt-0.5 font-mono text-[11px] text-muted-fg">
-                      {rf.operation_key} · {new Date(rf.created_at).toLocaleDateString()}
+                      {new Date(rf.created_at).toLocaleDateString()}
                     </p>
                   </div>
 
@@ -766,6 +788,16 @@ export default function StationSupervisorDeskPage() {
           </Section>
         </div>
       )}
+
+      <ReaccommodationDialog
+        caseId={helpCaseId}
+        onClose={() => setHelpCaseId(null)}
+        onDone={async (text) => {
+          setHelpCaseId(null);
+          await loadAll();
+          setBanner({ tone: "success", text });
+        }}
+      />
 
       {/* Modal: Review Cash Closing Variance */}
       <Modal

@@ -6,7 +6,7 @@ from typing import Any
 import uuid
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -782,10 +782,21 @@ async def release_or_expire_hold(
     transition_doc_status(hold, target_status)
     hold.released_at = eff_now
     unpaid = (
-        await db.execute(select(Booking).where(Booking.hold_id == hold.id, Booking.status == "pending"))
+        await db.execute(
+            select(Booking).where(
+                or_(Booking.hold_id == hold.id, Booking.return_hold_id == hold.id), Booking.status == "pending"
+            )
+        )
     ).scalars().all()
     for bkg in unpaid:
         transition_doc_status(bkg, "expired")
+        # A round trip is sold whole: losing one leg frees the other
+        other_id = bkg.return_hold_id if bkg.hold_id == hold.id else bkg.hold_id
+        if other_id:
+            await db.flush()  # the session does not flush by itself; the other hold must see this booking as ended
+            other = (await db.execute(select(Hold).where(Hold.id == other_id).with_for_update())).scalar_one()
+            if other.status == "active":
+                await release_or_expire_hold(db, tenant_id, actor_ref, other, target_status, eff_now)
 
     # FR-051 / AC-051: Strictly match LegInventory.hold_id == hold.id AND state_code == 'held'
     owned_cells = (
@@ -866,6 +877,9 @@ async def issue_ticket_for_item(
 
     tkt_doc_no = await next_document_number(db, tenant_id, "TKT", eff_now.year)
     serial = existing_active.serial if existing_active else f"TK-{booking.pnr}-{seat.seat_label}"
+    if not existing_active and booking.return_hold_id:
+        # Both legs may use the same seat number; the departure keeps the two printed numbers apart
+        serial = f"{serial}-{trip.service_date:%d%m}"
 
     if existing_active:
         # Supersede old revision & invalidate old tokens (FR-078, FR-080)
@@ -991,6 +1005,53 @@ async def issue_ticket_for_item(
     return tkt
 
 
+async def _return_leg(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    outbound: Hold,
+    outbound_quote: Quote,
+    outbound_items: list[HoldItem],
+    return_hold_id: uuid.UUID,
+    now: datetime,
+) -> tuple[Quote, Trip, list[HoldItem]]:
+    """Check that the second hold can be sold together with the first: same currency and group, and it leaves later."""
+    hold = (
+        await db.execute(
+            select(Hold).where(Hold.id == return_hold_id, Hold.tenant_id == tenant_id).with_for_update()
+        )
+    ).scalar_one_or_none()
+    if not hold or hold.status != "active" or (ensure_utc(hold.expires_at) or now) <= now:
+        raise conflict("HOLD_EXPIRED", "The return seats are no longer held")
+    used = (
+        await db.execute(
+            select(Booking.id).where(or_(Booking.hold_id == hold.id, Booking.return_hold_id == hold.id)).limit(1)
+        )
+    ).scalar_one_or_none()
+    if used or hold.id == outbound.id:
+        raise conflict("HOLD_IN_USE", "The return seats already belong to another booking")
+    quote = (await db.execute(select(Quote).where(Quote.id == hold.quote_id))).scalar_one()
+    if quote.currency != outbound_quote.currency:
+        raise conflict("CURRENCY_MISMATCH", f"Both legs must be priced in {outbound_quote.currency}")
+    items = (
+        await db.execute(select(HoldItem).where(HoldItem.hold_id == hold.id).order_by(HoldItem.created_at.asc()))
+    ).scalars().all()
+    if len(items) != len(outbound_items):
+        raise unprocessable("TRAVELER_SEAT_MISMATCH", "Choose the same number of seats for both legs")
+
+    async def call_time(trip_id: uuid.UUID, call_id: uuid.UUID, arriving: bool) -> datetime | None:
+        call = (
+            await db.execute(select(TripCall).where(TripCall.trip_id == trip_id, TripCall.call_id == call_id))
+        ).scalar_one_or_none()
+        return ensure_utc(call.arrival_at if arriving else call.departure_at) if call else None
+
+    arrives = await call_time(outbound.trip_id, outbound_quote.to_call_id, True)
+    leaves = await call_time(hold.trip_id, quote.from_call_id, False)
+    if arrives and leaves and leaves <= arrives:
+        raise conflict("RETURN_BEFORE_ARRIVAL", "The return trip must leave after the first trip arrives")
+    trip = (await db.execute(select(Trip).where(Trip.id == hold.trip_id))).scalar_one()
+    return quote, trip, list(items)
+
+
 async def create_pending_booking(
     db: AsyncSession,
     tenant_id: uuid.UUID,
@@ -1003,6 +1064,7 @@ async def create_pending_booking(
     policy_id: uuid.UUID | None = None,
     now: datetime | None = None,
     contact_verified_by: set[str] | None = None,
+    return_hold_id: uuid.UUID | None = None,
 ) -> Booking:
     """Create pending booking + travelers + contact + per-traveler booking_items from active hold."""
     eff_now = now or utc_now()
@@ -1025,6 +1087,9 @@ async def create_pending_booking(
     hold_items = (
         await db.execute(select(HoldItem).where(HoldItem.hold_id == hold.id).order_by(HoldItem.created_at.asc()))
     ).scalars().all()
+    legs = [(quote, trip, hold_items)]
+    if return_hold_id:
+        legs.append(await _return_leg(db, tenant_id, hold, quote, hold_items, return_hold_id, eff_now))
 
     if not policy_id:
         pol = (
@@ -1061,13 +1126,13 @@ async def create_pending_booking(
 
     pnr = await generate_unique_pnr(db, tenant_id)
     doc_no = await next_document_number(db, tenant_id, "BKG", eff_now.year)
-    fb = quote.fare_breakdown or {}
-    fee_total = Decimal(str(fb.get("fees_total", "0.00")))
-    fee_refundable = bool(fb.get("fee_refundable", False))
+    breakdowns = [q.fare_breakdown or {} for q, _, _ in legs]
+    fee_total = sum((Decimal(str(fb.get("fees_total", "0.00"))) for fb in breakdowns), Decimal("0.00"))
+    fee_refundable = all(bool(fb.get("fee_refundable", False)) for fb in breakdowns)
     seat_class_by_id = {
         s.id: str(s.seat_class).upper()
         for s in (
-            await db.execute(select(Seat).where(Seat.id.in_([h.seat_id for h in hold_items])))
+            await db.execute(select(Seat).where(Seat.id.in_([h.seat_id for _, _, held in legs for h in held])))
         ).scalars().all()
     }
 
@@ -1079,9 +1144,10 @@ async def create_pending_booking(
         origin_service_date=trip.service_date,
         hold_id=hold.id,
         quote_id=quote.id,
+        return_hold_id=return_hold_id,
         pnr=pnr,
         currency=quote.currency,
-        total=quote.amount,
+        total=sum((q.amount for q, _, _ in legs), Decimal("0.00")),
         fee_total=fee_total,
         fee_refundable=fee_refundable,
         channel=channel,
@@ -1110,7 +1176,7 @@ async def create_pending_booking(
         await db.flush()
         booking.contact_id = ct.id
 
-    for h_item, t_in in zip(hold_items, travelers_input):
+    for position, t_in in enumerate(travelers_input):
         trv = Traveler(
             tenant_id=tenant_id,
             created_by=actor_ref,
@@ -1122,21 +1188,24 @@ async def create_pending_booking(
         db.add(trv)
         await db.flush()
 
-        db.add(
-            BookingItem(
-                tenant_id=tenant_id,
-                created_by=actor_ref,
-                booking_id=booking.id,
-                traveler_id=trv.id,
-                seat_id=h_item.seat_id,
-                from_call_id=h_item.from_call_id,
-                to_call_id=h_item.to_call_id,
-                fare=quoted_item_fare(quote, seat_class_by_id[h_item.seat_id]),
-                trip_id=trip.id,
-                policy_id=policy_id,
-                item_state="active",
+        # The same person holds one entitlement per leg, so each leg is cancelled, exchanged and boarded on its own
+        for leg_quote, leg_trip, held in legs:
+            h_item = held[position]
+            db.add(
+                BookingItem(
+                    tenant_id=tenant_id,
+                    created_by=actor_ref,
+                    booking_id=booking.id,
+                    traveler_id=trv.id,
+                    seat_id=h_item.seat_id,
+                    from_call_id=h_item.from_call_id,
+                    to_call_id=h_item.to_call_id,
+                    fare=quoted_item_fare(leg_quote, seat_class_by_id[h_item.seat_id]),
+                    trip_id=leg_trip.id,
+                    policy_id=policy_id,
+                    item_state="active",
+                )
             )
-        )
 
     db.add(
         BookingEvent(
@@ -1237,68 +1306,86 @@ async def finalize_booking_confirmation(
         )
         return booking, [], case
 
-    hold = (
-        await db.execute(select(Hold).where(Hold.id == booking.hold_id).with_for_update())
-    ).scalar_one()
-    quote = (await db.execute(select(Quote).where(Quote.id == booking.quote_id))).scalar_one()
-    trip = (await db.execute(select(Trip).where(Trip.id == hold.trip_id))).scalar_one()
-
-    # Check if hold expired or trip frozen by swap (FR-073, FR-107, WF-04)
-    hold_expired = hold.status != "active" or (ensure_utc(hold.expires_at) or eff_now) <= eff_now
-    owned_cells = (
-        await db.execute(
-            select(LegInventory)
-            .where(
-                LegInventory.trip_id == hold.trip_id,
-                LegInventory.hold_id == hold.id,
-                LegInventory.state_code == "held",
-            )
-            .with_for_update()
-        )
-    ).scalars().all()
-
-    hold_items = (await db.execute(select(HoldItem).where(HoldItem.hold_id == hold.id))).scalars().all()
-    expected_leg_count = 0
-    for hi in hold_items:
-        _, _, legs = await resolve_call_ordinals(db, trip.route_id, hi.from_call_id, hi.to_call_id)
-        expected_leg_count += len(legs)
-
-    promo_id_str = (quote.fare_breakdown or {}).get("promo_id")
-    pax_count = int((quote.fare_breakdown or {}).get("traveler_count", len(hold_items)))
-    promo: Promotion | None = None
-    if promo_id_str:
-        # FR-038 / AC-038: Enforce promotion redemption ceiling under row lock at commit
-        promo = (
+    # One leg, or two for a round trip: every leg must still be good, or nothing is confirmed
+    holds: list[Hold] = []
+    owned_cells: list[LegInventory] = []
+    redemptions: dict[uuid.UUID, int] = {}
+    sales_paused = seats_lost = False
+    for hold_id in filter(None, (booking.hold_id, booking.return_hold_id)):
+        hold = (await db.execute(select(Hold).where(Hold.id == hold_id).with_for_update())).scalar_one()
+        quote = (await db.execute(select(Quote).where(Quote.id == hold.quote_id))).scalar_one()
+        trip = (await db.execute(select(Trip).where(Trip.id == hold.trip_id))).scalar_one()
+        holds.append(hold)
+        sales_paused = sales_paused or trip.sales_paused
+        cells = (
             await db.execute(
-                select(Promotion).where(Promotion.id == uuid.UUID(promo_id_str)).with_for_update()
+                select(LegInventory)
+                .where(
+                    LegInventory.trip_id == hold.trip_id,
+                    LegInventory.hold_id == hold.id,
+                    LegInventory.state_code == "held",
+                )
+                .with_for_update()
             )
-        ).scalar_one_or_none()
+        ).scalars().all()
+        owned_cells.extend(cells)
+
+        hold_items = (await db.execute(select(HoldItem).where(HoldItem.hold_id == hold.id))).scalars().all()
+        expected_leg_count = 0
+        for hi in hold_items:
+            _, _, legs = await resolve_call_ordinals(db, trip.route_id, hi.from_call_id, hi.to_call_id)
+            expected_leg_count += len(legs)
+        # Check if hold expired or trip frozen by swap (FR-073, FR-107, WF-04)
+        hold_expired = hold.status != "active" or (ensure_utc(hold.expires_at) or eff_now) <= eff_now
+        seats_lost = seats_lost or hold_expired or len(cells) != expected_leg_count
+
+        promo_id_str = (quote.fare_breakdown or {}).get("promo_id")
+        if promo_id_str:
+            pax_count = int((quote.fare_breakdown or {}).get("traveler_count", len(hold_items)))
+            promo_id = uuid.UUID(promo_id_str)
+            redemptions[promo_id] = redemptions.get(promo_id, 0) + pax_count
+
+    # FR-038 / AC-038: Enforce promotion redemption ceiling under row lock at commit
+    promos = (
+        (
+            await db.execute(
+                select(Promotion)
+                .where(Promotion.id.in_(list(redemptions)))
+                .order_by(Promotion.id)
+                .with_for_update()
+            )
+        ).scalars().all()
+        if redemptions
+        else []
+    )
 
     blocked_reason: str | None = None
-    if trip.sales_paused:
+    if sales_paused:
         blocked_reason = "SWAP_FROZEN_CAPTURE"
-    elif hold_expired or len(owned_cells) != expected_leg_count:
+    elif seats_lost:
         blocked_reason = "LATE_CAPTURE"
     elif settlement.currency != booking.currency or settlement.amount < booking.total:
         blocked_reason = "AMOUNT_OR_CURRENCY_MISMATCH"  # FR-061: confirm only against the full price
-    elif promo and promo.redeemed_count + pax_count > promo.max_uses:
+    elif any(p.redeemed_count + redemptions[p.id] > p.max_uses for p in promos):
         blocked_reason = "PROMO_CEILING_EXCEEDED"
 
     if blocked_reason:
         # WF-04 / FR-073 / AC-073: Record captured funds, open reconciliation case, issue ZERO tickets!
-        if hold.status == "active":
-            await release_or_expire_hold(db, tenant_id, "system:late_capture", hold, "expired", eff_now)
+        for hold in holds:
+            if hold.status == "active":
+                await release_or_expire_hold(db, tenant_id, "system:late_capture", hold, "expired", eff_now)
         if booking.status == "pending":
             transition_doc_status(booking, "expired")
         rc = await _route_to_reconciliation(db, tenant_id, actor_ref, settlement, blocked_reason, eff_now)
         return booking, [], rc
 
-    if promo:
-        promo.redeemed_count += pax_count
+    for promo in promos:
+        promo.redeemed_count += redemptions[promo.id]
         promo.row_version += 1
 
     # Convert hold -> consumed, booking -> confirmed, leg_inventory -> sold
-    transition_doc_status(hold, "consumed")
+    for hold in holds:
+        transition_doc_status(hold, "consumed")
     transition_doc_status(booking, "confirmed")
     booking.purchased_at = eff_now
 
@@ -1307,12 +1394,14 @@ async def finalize_booking_confirmation(
             select(BookingItem).where(BookingItem.booking_id == booking.id).order_by(BookingItem.created_at.asc())
         )
     ).scalars().all()
-    item_by_seat = {it.seat_id: it for it in items}
+    # Both coaches may share one layout, so the seat alone does not identify the leg
+    item_by_seat = {(it.trip_id, it.seat_id): it for it in items}
 
     for cell in owned_cells:
+        sold_from = cell.hold_id
         cell.state_code = "sold"
         cell.hold_id = None
-        matched_item = item_by_seat.get(cell.seat_id)
+        matched_item = item_by_seat.get((cell.trip_id, cell.seat_id))
         if matched_item:
             cell.booking_item_id = matched_item.id
         cell.version += 1
@@ -1320,8 +1409,8 @@ async def finalize_booking_confirmation(
             InventoryEvent(
                 tenant_id=tenant_id,
                 created_by=actor_ref,
-                hold_id=hold.id,
-                trip_id=trip.id,
+                hold_id=sold_from,
+                trip_id=cell.trip_id,
                 seat_id=cell.seat_id,
                 leg_no=cell.leg_no,
                 event_code="CONFIRMED",

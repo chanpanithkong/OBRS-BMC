@@ -334,7 +334,7 @@ export default function MyAccountPage() {
                         </td>
                         <td className="px-4 py-2.5 font-mono text-muted-fg">{String(a.target_ref).slice(0, 20)}</td>
                         <td className="px-4 py-2.5 text-muted-fg tabular-nums">
-                          {new Date(a.occurred_at).toLocaleString()}
+                          {new Date(a.occurred_at).toLocaleString("en-GB", { timeZone: "Asia/Phnom_Penh" })}
                         </td>
                       </tr>
                     ))

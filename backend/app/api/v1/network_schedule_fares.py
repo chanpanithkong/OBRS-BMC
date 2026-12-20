@@ -18,7 +18,7 @@ from app.core.deps import (
     require_permission,
     resolve_public_tenant_id,
 )
-from app.core.exceptions import conflict, not_found, unprocessable
+from app.core.exceptions import ApiException, conflict, not_found, unprocessable
 from app.core.security import ensure_utc, utc_now
 from app.models import (
     Booking,
@@ -62,6 +62,7 @@ from app.services.domain_service import (
     publish_trip_service,
     release_or_expire_hold,
     resolve_call_ordinals,
+    select_effective_fare,
 )
 
 router = APIRouter()
@@ -84,6 +85,18 @@ async def list_public_stations(
         )
     ).scalars().all()
     return {"operator": serialize_model(op), "items": [serialize_model(s) for s in rows]}
+
+
+@router.get("/public/operators")
+async def list_public_operators(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    """The companies to choose from when signing in."""
+    rows = (await db.execute(select(Operator).order_by(Operator.operator_code.asc()))).scalars().all()
+    return {
+        "items": [
+            {"operator_code": o.operator_code, "display_name": o.display_name, "display_name_km": o.display_name_km}
+            for o in rows
+        ]
+    }
 
 
 @router.get("/public/storefront")
@@ -919,11 +932,11 @@ async def get_trip_availability(
         by_seat.setdefault(c.seat_id, []).append(st_code)
 
     # A class without a published fare for this segment cannot be sold, so its seats are not selectable
-    priced_classes = {
-        str(c).upper()
-        for c in (
+    op = (await db.execute(select(Operator).where(Operator.id == tid))).scalar_one()
+    currencies = set(
+        (
             await db.execute(
-                select(FareRule.seat_class).where(
+                select(FareRule.currency).where(
                     FareRule.tenant_id == tid,
                     FareRule.route_id == tr.route_id,
                     FareRule.start_call_id == f_id,
@@ -932,7 +945,17 @@ async def get_trip_availability(
                 )
             )
         ).scalars().all()
-    }
+    )
+    fare_currency = op.base_currency if not currencies or op.base_currency in currencies else sorted(currencies)[0]
+    class_fares: dict[str, str] = {}
+    for seat_class in {str(s.seat_class).upper() for s in seats}:
+        try:
+            rule = await select_effective_fare(
+                db, tid, tr.route_id, f_id, t_id, seat_class, tr.service_date, fare_currency
+            )
+        except ApiException:
+            continue
+        class_fares[seat_class] = str(Decimal(str(rule.fare)).quantize(Decimal("0.01")))
     seat_list: list[dict[str, Any]] = []
     seat_by_pos: dict[tuple[int, int, int], dict[str, Any]] = {}
     summary = {"free": 0, "held": 0, "sold": 0, "blocked": 0}
@@ -957,8 +980,9 @@ async def get_trip_availability(
             "seat_class": s.seat_class,
             "accessibility_features": s.accessibility_features,
             "state": agg_state,
-            "priced": str(s.seat_class).upper() in priced_classes,
-            "selectable": agg_state == "free" and str(s.seat_class).upper() in priced_classes,
+            "fare": class_fares.get(str(s.seat_class).upper()),
+            "priced": str(s.seat_class).upper() in class_fares,
+            "selectable": agg_state == "free" and str(s.seat_class).upper() in class_fares,
         }
         seat_list.append(item)
         seat_by_pos[(s.deck, s.row_no, s.col_no)] = item
@@ -993,6 +1017,8 @@ async def get_trip_availability(
         "layout_revision": layout.revision,
         "from_call_id": str(f_id),
         "to_call_id": str(t_id),
+        "currency": fare_currency,
+        "fares": class_fares,
         "legs": req_legs,
         "summary": summary,
         "seat_list": seat_list,

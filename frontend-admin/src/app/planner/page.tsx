@@ -34,6 +34,7 @@ import {
   StatCard,
   statusToTone,
   TableEmpty,
+  revealMessage,
 } from "@/components/ui";
 import { apiFetch, fetchAll } from "@/lib/api";
 
@@ -607,6 +608,9 @@ export default function ServicePlannerStudioPage() {
 
       {banner && (
         <div
+          key={banner.text}
+          ref={revealMessage}
+          role="status"
           className={`khmer-safe rounded-xl border px-4 py-3 text-xs font-medium ${
             banner.tone === "success"
               ? "border-success/25 bg-success-soft text-success"

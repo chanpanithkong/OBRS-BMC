@@ -46,6 +46,25 @@ pnpm --dir frontend-admin install
 pnpm --dir frontend-admin dev
 ```
 
+### Production
+`docker-compose.prod.yml` runs the same services with your own secrets, HTTPS, no demo data, and only nginx open to
+the outside. It is a separate installation (`obrs-prod`) and never touches the data of the demo.
+
+1. Copy `.env.production.example` to `.env.production` and fill in every value.
+2. Put `fullchain.pem` and `privkey.pem`, valid for both addresses, in `nginx/certs/`.
+3. Start it, then create your company and its first administrator. The password is shown once.
+
+```powershell
+docker compose --env-file .env.production -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+```
+```powershell
+docker compose --env-file .env.production -f docker-compose.yml -f docker-compose.prod.yml exec backend python -m app.create_operator --name "Your Company" --email you@example.com --full-name "Your Name"
+```
+
+The administrator signs in, changes the password and turns on 2FA under **My Account**. The passenger site shows
+the first company you create.
+Copy the backup volume (`obrs-prod_pg_backups`) to another machine regularly.
+
 ---
 
 ## 3. Seeded Accounts & 1-Year Operational Dataset

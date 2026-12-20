@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     PSP_MERCHANT: str = "MERCHANT_ICT_BMC_KH"
     WEBHOOK_KEY: str = "obrs-psp-webhook-hmac-secret-2026"
     PSP_GATEWAY_URL: str = ""
+    PUBLIC_WEB_URL: str = "http://localhost:3000"
 
     REDIS_URL: str = ""
     WORKER_MODE: str = "embedded"

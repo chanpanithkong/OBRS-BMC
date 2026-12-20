@@ -318,7 +318,17 @@ async def seed_database(db: AsyncSession) -> None:
         revision=1,
         active=True,
     )
-    db.add_all([rt_pp_sr, rt_pp_shv])
+    # The way back, so a round trip can be sold
+    rt_sr_pp = Route(
+        tenant_id=op1_id,
+        created_by="seed",
+        operator_id=op1_id,
+        route_code="PP03",
+        display_name="Siem Reap → Phnom Penh Express",
+        revision=1,
+        active=True,
+    )
+    db.add_all([rt_pp_sr, rt_pp_shv, rt_sr_pp])
     await db.flush()
 
     sc1 = StopCall(tenant_id=op1_id, created_by="seed", route_id=rt_pp_sr.id, station_id=st_pp.id, ordinal=1, pickup=True, dropoff=False)
@@ -327,7 +337,9 @@ async def seed_database(db: AsyncSession) -> None:
 
     sc2_1 = StopCall(tenant_id=op1_id, created_by="seed", route_id=rt_pp_shv.id, station_id=st_pp.id, ordinal=1, pickup=True, dropoff=False)
     sc2_2 = StopCall(tenant_id=op1_id, created_by="seed", route_id=rt_pp_shv.id, station_id=st_shv.id, ordinal=2, pickup=False, dropoff=True)
-    db.add_all([sc1, sc2, sc3, sc2_1, sc2_2])
+    sc3_1 = StopCall(tenant_id=op1_id, created_by="seed", route_id=rt_sr_pp.id, station_id=st_sr.id, ordinal=1, pickup=True, dropoff=False)
+    sc3_2 = StopCall(tenant_id=op1_id, created_by="seed", route_id=rt_sr_pp.id, station_id=st_pp.id, ordinal=2, pickup=False, dropoff=True)
+    db.add_all([sc1, sc2, sc3, sc2_1, sc2_2, sc3_1, sc3_2])
     await db.flush()
 
     db.add_all(
@@ -335,6 +347,7 @@ async def seed_database(db: AsyncSession) -> None:
             Distance(tenant_id=op1_id, created_by="seed", start_call_id=sc1.id, end_call_id=sc2.id, distance_km=Decimal("291.0000")),
             Distance(tenant_id=op1_id, created_by="seed", start_call_id=sc2.id, end_call_id=sc3.id, distance_km=Decimal("172.0000")),
             Distance(tenant_id=op1_id, created_by="seed", start_call_id=sc2_1.id, end_call_id=sc2_2.id, distance_km=Decimal("187.0000")),
+            Distance(tenant_id=op1_id, created_by="seed", start_call_id=sc3_1.id, end_call_id=sc3_2.id, distance_km=Decimal("317.00")),
         ]
     )
 
@@ -397,7 +410,16 @@ async def seed_database(db: AsyncSession) -> None:
         valid_to=today_local + timedelta(days=60),
         departure_local_time="09:30",
     )
-    db.add_all([cal, cal2])
+    cal3 = Calendar(
+        tenant_id=op1_id,
+        created_by="seed",
+        route_id=rt_sr_pp.id,
+        weekdays="MON,TUE,WED,THU,FRI,SAT,SUN",
+        valid_from=today_local - timedelta(days=5),
+        valid_to=today_local + timedelta(days=60),
+        departure_local_time="08:00",
+    )
+    db.add_all([cal, cal2, cal3])
     await db.flush()
 
     # Fares, Promotions, Fee Rules, Policy (Appendix I exact fixture numbers: $12 fare, $1 promo, $2 per-booking fee, $2 cancel penalty)
@@ -409,6 +431,8 @@ async def seed_database(db: AsyncSession) -> None:
             FareRule(tenant_id=op1_id, created_by="seed", route_id=rt_pp_sr.id, seat_class="STANDARD", fare=Decimal("6.0000"), currency="USD", valid_from=today_local - timedelta(days=30), start_call_id=sc2.id, end_call_id=sc3.id, priority=10),
             FareRule(tenant_id=op1_id, created_by="seed", route_id=rt_pp_shv.id, seat_class="STANDARD", fare=Decimal("11.0000"), currency="USD", valid_from=today_local - timedelta(days=30), start_call_id=sc2_1.id, end_call_id=sc2_2.id, priority=10),
             FareRule(tenant_id=op1_id, created_by="seed", route_id=rt_pp_shv.id, seat_class="VIP", fare=Decimal("15.0000"), currency="USD", valid_from=today_local - timedelta(days=30), start_call_id=sc2_1.id, end_call_id=sc2_2.id, priority=10),
+            FareRule(tenant_id=op1_id, created_by="seed", route_id=rt_sr_pp.id, seat_class="STANDARD", fare=Decimal("12.0000"), currency="USD", valid_from=today_local - timedelta(days=30), start_call_id=sc3_1.id, end_call_id=sc3_2.id, priority=10),
+            FareRule(tenant_id=op1_id, created_by="seed", route_id=rt_sr_pp.id, seat_class="VIP", fare=Decimal("16.0000"), currency="USD", valid_from=today_local - timedelta(days=30), start_call_id=sc3_1.id, end_call_id=sc3_2.id, priority=10),
         ]
     )
     db.add(
@@ -541,6 +565,20 @@ async def seed_database(db: AsyncSession) -> None:
         [
             (sc2_1, t03_start, t03_start),
             (sc2_2, t03_start + timedelta(hours=2, minutes=45), t03_start + timedelta(hours=2, minutes=45)),
+        ],
+    )
+
+    # T04: Siem Reap back to Phnom Penh the day after T01 arrives, with the same coach
+    t04_start = datetime.combine(svc_tomorrow + timedelta(days=1), time(8, 0), tzinfo=ict)
+    await _make_published_trip(
+        "T04",
+        svc_tomorrow + timedelta(days=1),
+        rt_sr_pp,
+        v17,
+        cal3,
+        [
+            (sc3_1, t04_start, t04_start),
+            (sc3_2, t04_start + timedelta(hours=6), t04_start + timedelta(hours=6)),
         ],
     )
 

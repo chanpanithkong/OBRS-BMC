@@ -160,6 +160,8 @@ async def initiate_hosted_psp_session(
         "booking_id": booking_id,
         "amount": amount,
         "currency": currency,
+        # Where the provider sends the passenger's browser back to; the result itself only ever comes by webhook
+        "return_url": f"{settings.PUBLIC_WEB_URL.rstrip('/')}/checkout/return?intent_id={intent_id}",
     }
     raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
     sig = hmac.new(settings.WEBHOOK_KEY.encode("utf-8"), raw, hashlib.sha256).hexdigest()

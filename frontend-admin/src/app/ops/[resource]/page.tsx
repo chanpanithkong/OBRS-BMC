@@ -37,7 +37,10 @@ import {
   Select,
   TableEmpty,
   Th,
+  revealMessage,
 } from "@/components/ui";
+import { ReaccommodationDialog } from "@/components/reaccommodation-dialog";
+import { actionAllowed, actionConfirm, actionLabel } from "@/lib/action-rules";
 import { OPS_BY_SLUG, OpsActionSpec, OpsFieldSpec } from "@/lib/ops-catalog";
 import { apiFetch, downloadFile, fetchAll, fetchDeskReference } from "@/lib/api";
 import { useBarcodeScanner } from "@/lib/use-barcode-scanner";
@@ -115,6 +118,7 @@ export default function OpsResourcePage() {
   // Row action prompt modal
   const [activeAction, setActiveAction] = useState<{ action: OpsActionSpec; row: any } | null>(null);
   const [actionInput, setActionInput] = useState("");
+  const [helpCaseId, setHelpCaseId] = useState<string | null>(null);
 
   // Specialized operational modals: Counter POS, Gate Scanner, Open Cash Shift, Generate Manifest, Price Quote
   const [shiftModalOpen, setShiftModalOpen] = useState(false);
@@ -275,9 +279,11 @@ export default function OpsResourcePage() {
       });
       setActiveAction(null);
       setActionInput("");
-      setBanner({ tone: "success", text: `${tr(action.label)} — ${tr("completed")}` });
+      setBanner({ tone: "success", text: `${tr(actionLabel(slug, action.id, row, action.label))} — ${tr("completed")}` });
       loadData();
     } catch (err: any) {
+      // The message sits on the page, so the question must not cover it
+      setActiveAction(null);
       setBanner({ tone: "danger", text: err?.message || "Action failed" });
     } finally {
       setSaving(false);
@@ -292,6 +298,7 @@ export default function OpsResourcePage() {
     );
   }
 
+  const needsAnswer = Boolean(activeAction?.action.promptReason || activeAction?.action.promptField);
   const allowCreate = meta.canCreate && can(meta.moduleCode, "create");
 
   return (
@@ -364,6 +371,9 @@ export default function OpsResourcePage() {
 
       {banner && (
         <div
+          key={banner.text}
+          ref={revealMessage}
+          role="status"
           className={`khmer-safe flex items-center justify-between rounded-xl border px-4 py-3 text-xs font-medium ${
             banner.tone === "success"
               ? "border-success/25 bg-success-soft text-success"
@@ -384,7 +394,7 @@ export default function OpsResourcePage() {
         description={meta.moduleName}
         flush
         actions={
-          <div className="relative w-64">
+          <div className="relative w-full sm:w-64">
             <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-muted-fg" />
             <Input
               value={query}
@@ -447,15 +457,25 @@ export default function OpsResourcePage() {
                             {tr("PDF")}
                           </Button>
                         )}
+                        {slug === "reaccommodations" &&
+                          row.outcome_code === "PENDING_REVIEW" &&
+                          can(meta.moduleCode, "manage") && (
+                            <Button variant="primary" size="sm" onClick={() => setHelpCaseId(row.id)}>
+                              <Repeat className="h-3.5 w-3.5" />
+                              {tr("New Bus or Refund")}
+                            </Button>
+                          )}
                         {(meta.actions || [])
-                          .filter((a) => a.rowLevel && can(meta.moduleCode, "manage"))
+                          .filter(
+                            (a) => a.rowLevel && can(meta.moduleCode, "manage") && actionAllowed(slug, a.id, row, items)
+                          )
                           .map((act) => (
                             <Button
                               key={act.id}
                               variant={act.tone === "danger" ? "danger" : "secondary"}
                               size="sm"
                               onClick={() => {
-                                if (act.promptReason || act.promptField) {
+                                if (act.promptReason || act.promptField || actionConfirm(slug, act.id)) {
                                   setActiveAction({ action: act, row });
                                   setActionInput("");
                                 } else {
@@ -464,7 +484,7 @@ export default function OpsResourcePage() {
                               }}
                             >
                               {actionIcon(act.id)}
-                              {tr(act.label)}
+                              {tr(actionLabel(slug, act.id, row, act.label))}
                             </Button>
                           ))}
                         <Button
@@ -567,7 +587,11 @@ export default function OpsResourcePage() {
       <Modal
         open={Boolean(activeAction)}
         onClose={() => setActiveAction(null)}
-        title={activeAction ? activeAction.action.label : "Confirm Action"}
+        title={
+          activeAction
+            ? actionLabel(slug, activeAction.action.id, activeAction.row, activeAction.action.label)
+            : "Confirm Action"
+        }
         subtitle="This is kept in the audit history"
         size="sm"
         footer={
@@ -576,8 +600,8 @@ export default function OpsResourcePage() {
               {tr("Cancel")}
             </Button>
             <Button
-              variant="primary"
-              disabled={saving || !actionInput.trim()}
+              variant={activeAction?.action.tone === "danger" ? "danger" : "primary"}
+              disabled={saving || (needsAnswer && !actionInput.trim())}
               onClick={() =>
                 activeAction && triggerRowAction(activeAction.action, activeAction.row, actionInput)
               }
@@ -587,7 +611,10 @@ export default function OpsResourcePage() {
           </>
         }
       >
-        {activeAction && (
+        {activeAction && actionConfirm(slug, activeAction.action.id) && (
+          <p className="khmer-safe mb-3 text-sm text-foreground">{tr(actionConfirm(slug, activeAction.action.id)!)}</p>
+        )}
+        {activeAction && needsAnswer && (
           <div>
             <FieldLabel required>
               {activeAction.action.promptField?.label || "Reason"}
@@ -607,6 +634,16 @@ export default function OpsResourcePage() {
           </div>
         )}
       </Modal>
+
+      <ReaccommodationDialog
+        caseId={helpCaseId}
+        onClose={() => setHelpCaseId(null)}
+        onDone={(text) => {
+          setHelpCaseId(null);
+          setBanner({ tone: "success", text });
+          loadData();
+        }}
+      />
 
       {/* Open Cash Shift Modal (API-FIN-006) */}
       <Modal

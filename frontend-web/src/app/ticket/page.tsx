@@ -83,7 +83,7 @@ function MobileTicketContent() {
       <PageHeader
         icon={<QrCode className="h-5 w-5" />}
         title="Mobile Boarding Pass"
-        subtitle="Present this digital QR boarding pass at the departure gate"
+        subtitle="Show this QR code when you board"
         action={
           <Button variant="outline" size="sm" onClick={() => router.push("/my-trips")}>
             <ArrowLeft className="h-3.5 w-3.5" />
@@ -96,9 +96,9 @@ function MobileTicketContent() {
         <BoardingPassSkeleton />
       ) : !activeTicket ? (
         <Section>
-          <TableEmpty message="No active ticket loaded. Retrieve your booking PNR in Manage Booking first." />
+          <TableEmpty message="No ticket is open. Find your booking first." />
           <div className="mt-4 flex justify-center">
-            <Button onClick={() => router.push("/my-trips")}>{tr("Retrieve Booking")}</Button>
+            <Button onClick={() => router.push("/my-trips")}>{tr("Find My Booking")}</Button>
           </div>
         </Section>
       ) : (
@@ -122,9 +122,6 @@ function MobileTicketContent() {
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold uppercase tracking-wider opacity-90">
                   {snap.operator_name || "ICT BMC OBRS"}
-                </span>
-                <span className="rounded-full bg-white/20 px-2.5 py-0.5 font-mono text-xs font-bold">
-                  Rev {activeTicket.revision}
                 </span>
               </div>
               <div className="mt-3 flex items-baseline justify-between">
@@ -195,7 +192,7 @@ function MobileTicketContent() {
                   </Badge>
                   <span className="khmer-safe inline-flex items-center gap-1 text-[11px] text-success">
                     <ShieldCheck className="h-3.5 w-3.5" />
-                    {tr("Zero PII in QR")}
+                    {tr("No personal data in the QR code")}
                   </span>
                 </div>
               </div>
@@ -212,7 +209,7 @@ function MobileTicketContent() {
                   }
                 >
                   <Download className="h-4 w-4" />
-                  {tr("Download Printable A4 Boarding Pass PDF")}
+                  {tr("Download PDF Ticket")}
                 </Button>
               )}
             </div>

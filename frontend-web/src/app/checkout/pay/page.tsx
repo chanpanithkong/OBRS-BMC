@@ -6,11 +6,16 @@ import { CheckCircle2, Clock, CreditCard, Lock, QrCode, Ticket } from "lucide-re
 import { useAuth } from "@/components/auth-provider";
 import { ContactOtpVerifier, OtpChannel } from "@/components/contact-otp-verifier";
 import { Badge, Button, FieldLabel, Input, PageHeader, Section, Select, TableEmpty } from "@/components/ui";
-import { apiFetch, formatMoney } from "@/lib/api";
+import { apiFetch, formatClock, formatMoney } from "@/lib/api";
+import { cartLegs, readCheckout, saveCheckout, saveLastBooking } from "@/lib/booking-flow";
+
+/** With a return trip the earlier of the two holds decides. */
+const heldUntil = (c: any): string =>
+  [c.hold.expires_at, c.returnHold?.expires_at].filter(Boolean).sort()[0] as string;
 
 export default function CheckoutPayPage() {
   const router = useRouter();
-  const { authenticated, user, tr, applyAuthResponse } = useAuth();
+  const { authenticated, user, operator, principalType, tr, applyAuthResponse } = useAuth();
 
   const [ctxData, setCtxData] = useState<any | null>(null);
   const [travelers, setTravelers] = useState<{ name_display: string; category: string }[]>([]);
@@ -24,28 +29,28 @@ export default function CheckoutPayPage() {
   const [errorMsg, setErrorMsg] = useState("");
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    const raw = window.sessionStorage.getItem("obrs_checkout");
-    if (!raw) return;
-    const parsed = JSON.parse(raw);
+    // Signing in by code updates the user; what was typed so far must stay
+    if (ctxData) return;
+    const parsed = readCheckout();
+    if (!parsed) return;
     setCtxData(parsed);
-    const seats = parsed.cart?.seats || [];
     setTravelers(
-      seats.map((_: any, i: number) => ({
-        name_display: i === 0 ? user?.full_name || "សុខ តារា / Sok Dara" : `ចាន់ លីណា / Traveler ${i + 1}`,
-        category: "ADULT",
-      }))
+      parsed.travelers ||
+        (parsed.cart?.seats || []).map((_: any, i: number) => ({
+          name_display: i === 0 && principalType === "passenger" ? user?.full_name || "" : "",
+          category: "ADULT",
+        }))
     );
-    const initialContact = parsed.guestContact || user?.email || "passenger@pp01.obrs.kh";
+    const initialContact = parsed.guestContact || (principalType === "passenger" ? user?.email : "") || "";
     setContactEmail(initialContact);
-    setContactChannel(parsed.contactChannel || (initialContact.includes("@") ? "email" : "sms"));
+    setContactChannel(!initialContact || initialContact.includes("@") ? parsed.contactChannel || "email" : "sms");
     setOtpVerified(Boolean(parsed.otpVerified));
-  }, [user]);
+  }, [user, principalType, ctxData]);
 
   // Advisory countdown without aria-live spamming assistive technology every second (NFR-23)
   useEffect(() => {
     if (!ctxData?.hold?.expires_at || confirmedResult) return;
-    const expMs = new Date(ctxData.hold.expires_at).getTime();
+    const expMs = new Date(heldUntil(ctxData)).getTime();
     const tick = () => {
       const diff = Math.max(Math.floor((expMs - Date.now()) / 1000), 0);
       setRemainingSecs(diff);
@@ -65,29 +70,36 @@ export default function CheckoutPayPage() {
     setSubmitting(true);
     setErrorMsg("");
     try {
-      // 1. Create Pending Booking bound to Hold + Travelers + Contact
-      const bkg = await apiFetch("/bookings", {
-        method: "POST",
-        body: JSON.stringify({
-          hold_id: ctxData.hold.id,
-          travelers,
-          contact: {
-            contact_value: contactEmail.trim(),
-            channel: contactChannel,
-            purpose: "service",
-          },
-          channel: "web",
-        }),
-      });
+      // 1. One booking for all held seats. Paying again after a failed attempt uses the same booking.
+      const bkg =
+        ctxData.booking ||
+        (await apiFetch("/bookings", {
+          method: "POST",
+          body: JSON.stringify({
+            hold_id: ctxData.hold.id,
+            return_hold_id: ctxData.returnHold?.id,
+            travelers,
+            contact: {
+              contact_value: contactEmail.trim(),
+              channel: contactChannel,
+              purpose: "service",
+            },
+            channel: "web",
+          }),
+        }));
+      const next = { ...ctxData, booking: { id: bkg.id, pnr: bkg.pnr }, travelers };
+      setCtxData(next);
+      saveCheckout(next);
 
       // 2. Initiate Hosted PSP Payment Intent (FR-069, SEC-11)
+      const payKey = `pi-${bkg.id}-${tenderCode}-${ctxData.attempt || 0}`;
       const pi = await apiFetch("/payment-intents/initiate", {
         method: "POST",
-        idempotencyKey: `pi-${bkg.id}`,
+        idempotencyKey: payKey,
         body: JSON.stringify({
           booking_id: bkg.id,
           tender_code: tenderCode,
-          operation_key: `pi-${bkg.id}`,
+          operation_key: payKey,
         }),
       });
 
@@ -113,11 +125,10 @@ export default function CheckoutPayPage() {
         body: JSON.stringify({ pnr: bkg.pnr }),
       });
       setConfirmedResult(fullBooking);
-      if (typeof window !== "undefined") {
-        window.sessionStorage.setItem("obrs_last_booking", JSON.stringify(fullBooking));
-      }
+      saveLastBooking(fullBooking);
+      saveCheckout(null);
     } catch (err: any) {
-      setErrorMsg(err?.message || "Checkout payment failed");
+      setErrorMsg(err?.message || tr("The payment did not go through. Try again."));
     } finally {
       setSubmitting(false);
     }
@@ -141,28 +152,28 @@ export default function CheckoutPayPage() {
     <div className="space-y-6">
       <PageHeader
         icon={<CreditCard className="h-5 w-5" />}
-        title="Traveler Details & Hosted Checkout"
-        subtitle="Enter passenger details and complete secure online payment"
+        title="Travelers & Payment"
+        subtitle="Enter who is travelling, then pay"
       />
 
       {confirmedResult ? (
         <Section
-          title="Reservation Confirmed & Tickets Issued"
-          description="Confirmation consumed your seat hold and generated portable boarding passes"
+          title="Booking Confirmed"
+          description="Your tickets are ready. Show the QR code when you board."
         >
           <div className="space-y-5">
             <div className="flex flex-col items-start justify-between gap-4 rounded-2xl border border-success/25 bg-success-soft p-5 text-success sm:flex-row sm:items-center">
               <div className="flex items-center gap-3">
                 <CheckCircle2 className="h-8 w-8 shrink-0" />
                 <div>
-                  <p className="khmer-safe text-sm font-bold">{tr("Payment Settled & Entitlements Confirmed")}</p>
+                  <p className="khmer-safe text-sm font-bold">{tr("Payment received")}</p>
                   <p className="mt-0.5 font-mono text-lg font-black text-foreground">
                     PNR: {confirmedResult.pnr}
                   </p>
                 </div>
               </div>
               <Badge tone="success" dot>
-                {`${confirmedResult.tickets?.length || 0} ${tr("Ticket(s) Active")}`}
+                {`${confirmedResult.tickets?.length || 0} ${tr("Ticket(s)")}`}
               </Badge>
             </div>
 
@@ -171,7 +182,6 @@ export default function CheckoutPayPage() {
                 <div key={tkt.id} className="rounded-xl border border-border bg-muted/20 p-4">
                   <div className="flex items-center justify-between">
                     <span className="font-mono text-xs font-bold text-primary">{tkt.serial}</span>
-                    <Badge tone="info">{`Rev ${tkt.revision}`}</Badge>
                   </div>
                   <p className="khmer-safe mt-1.5 text-sm font-bold text-foreground">
                     {tkt.snapshot?.traveler_name}
@@ -190,14 +200,14 @@ export default function CheckoutPayPage() {
                 onClick={() => router.push(`/ticket?pnr=${encodeURIComponent(confirmedResult.pnr)}`)}
               >
                 <QrCode className="h-4 w-4" />
-                {tr("Open Mobile QR Boarding Pass")}
+                {tr("Show My Tickets")}
               </Button>
               <Button
                 variant="outline"
                 onClick={() => router.push(`/my-trips?pnr=${encodeURIComponent(confirmedResult.pnr)}`)}
               >
                 <Ticket className="h-4 w-4" />
-                {tr("Manage Booking & Download PDF")}
+                {tr("Open My Booking")}
               </Button>
             </div>
           </div>
@@ -210,7 +220,7 @@ export default function CheckoutPayPage() {
               <div className="flex items-center gap-2 font-semibold">
                 <Clock className="h-4 w-4" />
                 <span className="khmer-safe">
-                  {tr("Seats Held Until")}: {new Date(ctxData.hold.expires_at).toLocaleTimeString()}
+                  {tr("Seats Held Until")}: {formatClock(heldUntil(ctxData), operator?.default_zone)}
                 </span>
               </div>
               <span aria-live="off" className="font-mono text-sm font-black tabular-nums">
@@ -225,18 +235,21 @@ export default function CheckoutPayPage() {
             )}
 
             <Section
-              title="Named Travelers"
-              description="Khmer and Latin traveler names appear directly on issued boarding passes"
+              title="Who Is Travelling?"
+              description="Write each name as on the ID card or passport"
             >
               <div className="space-y-4">
                 {travelers.map((trv, idx) => (
                   <div key={idx} className="grid grid-cols-1 gap-3 rounded-xl border border-border p-3.5 sm:grid-cols-3">
                     <div className="sm:col-span-2">
                       <FieldLabel required>
-                        {`${tr("Traveler")} #${idx + 1} (${tr("Seat")} ${ctxData.cart.seats[idx]?.seat_label})`}
+                        {`${tr("Traveler")} ${idx + 1} (${tr("Seat")} ${cartLegs(ctxData.cart)
+                          .map((leg) => leg.seats[idx]?.seat_label)
+                          .join(" / ")})`}
                       </FieldLabel>
                       <Input
                         required
+                        disabled={Boolean(ctxData.booking)}
                         value={trv.name_display}
                         onChange={(e) => {
                           const val = e.target.value;
@@ -244,11 +257,11 @@ export default function CheckoutPayPage() {
                             prev.map((item, i) => (i === idx ? { ...item, name_display: val } : item))
                           );
                         }}
-                        placeholder="សុខ តារា / Sok Dara"
+                        placeholder="Full name"
                       />
                     </div>
                     <div>
-                      <FieldLabel>Category</FieldLabel>
+                      <FieldLabel>Age Group</FieldLabel>
                       <Select
                         value={trv.category}
                         onChange={(v) =>
@@ -257,9 +270,9 @@ export default function CheckoutPayPage() {
                           )
                         }
                         options={[
-                          { value: "ADULT", label: "ADULT" },
-                          { value: "CHILD", label: "CHILD" },
-                          { value: "SENIOR", label: "SENIOR" },
+                          { value: "ADULT", label: "Adult" },
+                          { value: "CHILD", label: "Child" },
+                          { value: "SENIOR", label: "Senior" },
                         ]}
                       />
                     </div>
@@ -272,11 +285,7 @@ export default function CheckoutPayPage() {
                   verified={otpVerified}
                   onChannelChange={(ch) => {
                     setContactChannel(ch);
-                    if (ch === "sms" && contactEmail.includes("@")) {
-                      setContactEmail("+855 12 345 678");
-                    } else if (ch === "email" && !contactEmail.includes("@")) {
-                      setContactEmail(user?.email || "passenger@pp01.obrs.kh");
-                    }
+                    setContactEmail(ch === "email" && principalType === "passenger" ? user?.email || "" : "");
                   }}
                   onContactChange={setContactEmail}
                   onResetVerification={() => setOtpVerified(false)}
@@ -289,7 +298,7 @@ export default function CheckoutPayPage() {
                       applyAuthResponse({
                         ...authPayload,
                         principal_type: "guest",
-                        user: { email: contactValue, full_name: "Verified Guest", role_code: "PAX" },
+                        user: { email: contactValue, full_name: contactValue, role_code: "PAX" },
                       });
                     }
                   }}
@@ -300,32 +309,28 @@ export default function CheckoutPayPage() {
 
           <div className="lg:col-span-5">
             <Section
-              title="Hosted Payment Authorization"
-              description="Encrypted card, KHQR, and mobile wallet checkout"
+              title="Payment"
+              description="Choose how you want to pay"
             >
               <div className="space-y-4">
                 <div>
-                  <FieldLabel required>Hosted Payment Channel</FieldLabel>
+                  <FieldLabel required>Pay With</FieldLabel>
                   <Select
                     value={tenderCode}
                     onChange={setTenderCode}
                     options={[
-                      { value: "HOSTED_CARD", label: "Hosted Bank Card (Visa / Mastercard)" },
-                      { value: "KHQR_BAKONG", label: "Cambodia KHQR / Bakong Wallet" },
-                      { value: "ABA_PAY", label: "ABA Pay Hosted Checkout" },
+                      { value: "HOSTED_CARD", label: "Bank Card (Visa / Mastercard)" },
+                      { value: "KHQR_BAKONG", label: "KHQR / Bakong" },
+                      { value: "ABA_PAY", label: "ABA Pay" },
                     ]}
                   />
                 </div>
 
                 <div className="rounded-xl border border-border bg-muted/30 p-4 text-xs">
-                  <div className="flex justify-between">
-                    <span className="khmer-safe text-muted-fg">{tr("Hold Reference")}</span>
-                    <span className="font-mono font-semibold text-foreground">{ctxData.hold.doc_number}</span>
-                  </div>
-                  <div className="mt-2 flex justify-between text-base font-bold text-foreground">
-                    <span className="khmer-safe">{tr("Authorized Amount")}</span>
+                  <div className="flex justify-between text-base font-bold text-foreground">
+                    <span className="khmer-safe">{tr("Total to Pay")}</span>
                     <span className="text-primary tabular-nums">
-                      {formatMoney(ctxData.quote.amount, ctxData.quote.currency)}
+                      {formatMoney(ctxData.amount, ctxData.currency)}
                     </span>
                   </div>
                 </div>
@@ -338,11 +343,16 @@ export default function CheckoutPayPage() {
                   className="w-full"
                 >
                   <Lock className="h-4 w-4" />
-                  {submitting ? tr("Authorizing with PSP...") : tr("Authorize Hosted Payment & Issue Tickets")}
+                  {submitting ? tr("Paying...") : `${tr("Pay")} ${formatMoney(ctxData.amount, ctxData.currency)}`}
                 </Button>
-                {!otpVerified && (
+                {remainingSecs === 0 && (
+                  <Button type="button" variant="outline" className="w-full" onClick={() => router.push("/search")}>
+                    {tr("Time is up. Choose seats again")}
+                  </Button>
+                )}
+                {!otpVerified && remainingSecs > 0 && (
                   <p className="khmer-safe text-center text-xs text-muted-fg">
-                    {tr("Confirm your Email or Phone Number with OTP on the left to enable checkout.")}
+                    {tr("Confirm your email or phone number first.")}
                   </p>
                 )}
               </div>

@@ -7,7 +7,7 @@ import uuid
 
 from fastapi import APIRouter, Body, Depends, Header, Request
 from fastapi.responses import Response
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -38,12 +38,14 @@ from app.models import (
     PaymentIntent,
     ProviderEvent,
     ReconciliationCase,
+    Refund,
     Seat,
     Settlement,
     Shift,
     Ticket,
     TicketToken,
     Traveler,
+    Trip,
 )
 from app.services.common import (
     assert_row_version,
@@ -91,11 +93,68 @@ async def _enrich_booking_detail(
                     "artifacts": [serialize_model(a) for a in arts],
                 }
             )
+    trips = {
+        t.id: t
+        for t in (await db.execute(select(Trip).where(Trip.id.in_([it.trip_id for it in items])))).scalars().all()
+    }
+    refunds = (
+        await db.execute(
+            select(Refund)
+            .join(Settlement, Settlement.id == Refund.settlement_id)
+            .join(PaymentIntent, PaymentIntent.id == Settlement.intent_id)
+            .where(PaymentIntent.booking_id == bkg.id)
+            .order_by(Refund.created_at.asc())
+        )
+    ).scalars().all()
+    # A change the passenger has chosen but not paid for yet; the counter can take the difference in cash (FR-091)
+    unpaid_changes = []
+    for ex, hold in (
+        await db.execute(
+            select(Exchange, Hold)
+            .join(Hold, Hold.id == Exchange.new_hold_id)
+            .where(
+                Exchange.old_item_id.in_([it.id for it in items]),
+                Exchange.status.in_(["proposed", "secured"]),
+                Exchange.settlement_id.is_(None),
+                Hold.status == "active",
+                Hold.expires_at > utc_now(),
+            )
+        )
+    ).all():
+        delta = (await exchange_terms(db, next(it for it in items if it.id == ex.old_item_id), hold, False)).delta
+        if delta > 0:
+            unpaid_changes.append(
+                {
+                    "exchange_id": str(ex.id),
+                    "item_id": str(ex.old_item_id),
+                    "amount_due": str(delta),
+                    "currency": bkg.currency,
+                    "expires_at": ensure_utc(hold.expires_at).isoformat(),
+                }
+            )
     return {
         **serialize_model(bkg),
+        "unpaid_changes": unpaid_changes,
         "items": [
-            {**serialize_model(it), "traveler": travelers.get(it.traveler_id)}
+            {
+                **serialize_model(it),
+                "traveler": travelers.get(it.traveler_id),
+                "service_code": trips[it.trip_id].service_code,
+                "service_date": trips[it.trip_id].service_date.isoformat(),
+                "trip_status": trips[it.trip_id].status,
+            }
             for it in items
+        ],
+        "refunds": [
+            {
+                "id": str(r.id),
+                "doc_number": r.doc_number,
+                "status": r.status,
+                "amount": str(r.amount.quantize(Decimal("0.01"))),
+                "currency": r.currency,
+                "created_at": ensure_utc(r.created_at).isoformat(),
+            }
+            for r in refunds
         ],
         "contacts": [
             serialize_model(c, mask_contacts=bool(ctx and ctx.role_code == "AGENT")) for c in contacts
@@ -244,7 +303,11 @@ async def execute_counter_sale(
             await db.execute(select(Hold).where(Hold.id == hold_id, Hold.tenant_id == ctx.tenant_id))
         ).scalar_one_or_none()
         assert_hold_access(ctx, hold)
-        sold = (await db.execute(select(Booking.id).where(Booking.hold_id == hold_id))).scalar_one_or_none()
+        sold = (
+            await db.execute(
+                select(Booking.id).where(or_(Booking.hold_id == hold_id, Booking.return_hold_id == hold_id)).limit(1)
+            )
+        ).scalar_one_or_none()
         if sold:
             raise conflict("HOLD_IN_USE", "This hold already belongs to another booking")
     else:
@@ -417,6 +480,10 @@ async def initiate_payment_intent(
     hold = (await db.execute(select(Hold).where(Hold.id == hold_id))).scalar_one()
     if hold.status != "active" or (ensure_utc(hold.expires_at) or eff_now) <= eff_now:
         raise conflict("HOLD_EXPIRED", "Cannot initiate payment on an expired hold")
+    if not exchange and bkg.return_hold_id:
+        back = (await db.execute(select(Hold).where(Hold.id == bkg.return_hold_id))).scalar_one()
+        if back.status != "active" or (ensure_utc(back.expires_at) or eff_now) <= eff_now:
+            raise conflict("HOLD_EXPIRED", "Cannot initiate payment on an expired hold")
 
     # The server decides what is owed: the booking total, or the exchange difference (FR-069, FR-091)
     expected_amount, expected_curr = bkg.total.quantize(Decimal("0.01")), bkg.currency

@@ -29,6 +29,7 @@ import {
   statusToTone,
   TableEmpty,
   Th,
+  revealMessage,
 } from "@/components/ui";
 import { RbacMatrixPanel } from "@/components/settings/rbac-matrix-panel";
 import { apiFetch, downloadFile } from "@/lib/api";
@@ -189,6 +190,9 @@ export default function SettingsWorkspacePage() {
 
       {banner && (
         <div
+          key={banner.text}
+          ref={revealMessage}
+          role="status"
           className={`khmer-safe rounded-xl border px-4 py-3 text-xs font-semibold ${
             banner.tone === "success"
               ? "border-success/25 bg-success-soft text-success"

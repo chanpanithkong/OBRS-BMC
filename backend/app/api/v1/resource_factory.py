@@ -566,6 +566,11 @@ def _register_single_resource(
                 assert_hold_access(
                     ctx, (await db.execute(select(Hold).where(Hold.id == hold_id))).scalar_one_or_none()
                 )
+                return_hold_id = _as_uuid(payload, "return_hold_id") if payload.get("return_hold_id") else None
+                if return_hold_id:
+                    assert_hold_access(
+                        ctx, (await db.execute(select(Hold).where(Hold.id == return_hold_id))).scalar_one_or_none()
+                    )
                 eff_now = getattr(request.state, "effective_now", None) or utc_now()
                 bkg = await create_pending_booking(
                     db,
@@ -580,6 +585,7 @@ def _register_single_resource(
                     ),
                     contact_verified_by=await _verified_contact_values(db, ctx),
                     now=eff_now,
+                    return_hold_id=return_hold_id,
                 )
                 # Section 15.1.1: Bind guest checkout context to this single PNR and replace checkout scope
                 if ctx.principal_type == "guest" and ctx.session_id:

@@ -6,7 +6,15 @@ import { ArrowLeft, ArrowRight, Armchair, Check, ListChecks } from "lucide-react
 import { useAuth } from "@/components/auth-provider";
 import { CoachSeatMapSkeleton } from "@/components/skeletons";
 import { Badge, Button, PageHeader, Section, TableEmpty } from "@/components/ui";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, formatMoney } from "@/lib/api";
+import {
+  CartLeg,
+  readOutboundLeg,
+  readReturnTrip,
+  saveCart,
+  saveOutboundLeg,
+  seatClassName,
+} from "@/lib/booking-flow";
 
 function ChooseSeatsContent() {
   const router = useRouter();
@@ -21,13 +29,24 @@ function ChooseSeatsContent() {
   const origCode = sp.get("orig") || "PP";
   const destCode = sp.get("dest") || "SR";
   const svcDate = sp.get("date") || "";
+  const promoCode = sp.get("promo") || "";
+  const leg = sp.get("leg"); // "outbound" or "return" in a round trip
 
   const [avail, setAvail] = useState<any | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [viewMode, setViewMode] = useState<"both" | "grid" | "list">("both");
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
+
+  // A phone shows one view at a time; the map comes first
+  useEffect(() => {
+    if (window.innerWidth < 1024) setViewMode("grid");
+  }, []);
 
   useEffect(() => {
+    setSelectedIds([]);
+    setLoadFailed(false);
+    setLoading(true);
     if (!tripId) {
       setLoading(false);
       return;
@@ -37,7 +56,10 @@ function ChooseSeatsContent() {
     if (toCallId) qs.set("to_call_id", toCallId);
     apiFetch(`/trips/${tripId}/availability?${qs.toString()}`, { skipAuth: true })
       .then((res) => setAvail(res))
-      .catch(() => setAvail(null))
+      .catch(() => {
+        setAvail(null);
+        setLoadFailed(true);
+      })
       .finally(() => setLoading(false));
   }, [tripId, fromCallId, toCallId]);
 
@@ -73,6 +95,37 @@ function ChooseSeatsContent() {
     return list.filter((s) => selectedIds.includes(s.seat_id));
   }, [avail, selectedIds]);
 
+  const currency = avail?.currency || "USD";
+  const fares: Record<string, string> = avail?.fares || {};
+  const selectedTotal = selectedSeats.reduce((sum, s) => sum + Number(s.fare || 0), 0);
+
+  const handleContinue = () => {
+    const chosen: CartLeg = {
+      trip_id: tripId,
+      from_call_id: avail?.from_call_id || fromCallId,
+      to_call_id: avail?.to_call_id || toCallId,
+      layout_revision: avail?.layout_revision || 1,
+      service_code: serviceCode,
+      orig: origCode,
+      dest: destCode,
+      date: svcDate,
+      seats: selectedSeats,
+    };
+    const returnTrip = leg === "outbound" ? readReturnTrip() : null;
+    if (returnTrip) {
+      saveOutboundLeg(chosen);
+      window.scrollTo({ top: 0 });
+      router.push(`/seats?${returnTrip}`);
+      return;
+    }
+    const outbound = leg === "return" ? readOutboundLeg() : null;
+    saveCart({
+      ...(outbound ? { ...outbound, return_leg: chosen } : chosen),
+      promo_code: promoCode || undefined,
+    });
+    router.push("/checkout/quote");
+  };
+
   const stateBadgeTone = (st: string) => {
     if (st === "free") return "success";
     if (st === "held") return "warning";
@@ -95,8 +148,8 @@ function ChooseSeatsContent() {
     <div className="space-y-6">
       <PageHeader
         icon={<Armchair className="h-5 w-5" />}
-        title="Choose Your Seats"
-        subtitle="Select your preferred VIP or Standard seats on the live coach deck"
+        title={leg === "outbound" ? "Choose Outbound Seats" : leg === "return" ? "Choose Return Seats" : "Choose Your Seats"}
+        subtitle="Tap a free seat on the map to choose it"
         action={
           <Button variant="outline" size="sm" onClick={() => router.push("/search")}>
             <ArrowLeft className="h-3.5 w-3.5" />
@@ -123,11 +176,11 @@ function ChooseSeatsContent() {
               key={m}
               type="button"
               onClick={() => setViewMode(m)}
-              className={`khmer-safe rounded-md px-2.5 py-1 text-xs font-semibold capitalize ${
+              className={`khmer-safe ${m === "both" ? "hidden lg:inline-block" : ""} rounded-md px-2.5 py-1 text-xs font-semibold capitalize ${
                 viewMode === m ? "bg-primary text-primary-fg" : "text-muted-fg"
               }`}
             >
-              {tr(m === "both" ? "Map + List" : m === "grid" ? "Seat Map" : "Accessible List")}
+              {tr(m === "both" ? "Map + List" : m === "grid" ? "Seat Map" : "Seat List")}
             </button>
           ))}
         </div>
@@ -140,17 +193,28 @@ function ChooseSeatsContent() {
         <Badge tone="warning" dot>Held</Badge>
         <Badge tone="danger" dot>Sold</Badge>
         <Badge tone="neutral" dot>Blocked</Badge>
+        <span className="ml-auto flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-fg">
+          {Object.entries(fares).map(([seatClass, fare]) => (
+            <span key={seatClass} className="khmer-safe">
+              {tr(seatClassName(seatClass))}:{" "}
+              <strong className="text-foreground tabular-nums">{formatMoney(fare, currency)}</strong>
+            </span>
+          ))}
+        </span>
       </div>
 
       {loading ? (
         <CoachSeatMapSkeleton />
+      ) : loadFailed ? (
+        <Section>
+          <TableEmpty message="The seats could not be loaded. Go back and choose the bus again." />
+        </Section>
       ) : (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           {/* Visual Coach Deck Grid */}
           {(viewMode === "both" || viewMode === "grid") && (
             <Section
-              title="Coach Seating Deck"
-              description={`Layout ${avail?.layout_code || "COACH-40"} (Rev ${avail?.layout_revision || 1})`}
+              title="Seat Map"
               className={viewMode === "both" ? "lg:col-span-6" : "lg:col-span-8"}
             >
               <div className="mx-auto max-w-sm space-y-2 rounded-2xl border border-border bg-muted/30 p-4">
@@ -180,7 +244,9 @@ function ChooseSeatsContent() {
                           type="button"
                           disabled={!cell.selectable}
                           aria-pressed={isSel}
-                          aria-label={`${tr("Seat")} ${cell.seat_label} — ${tr(cell.state)} (${cell.seat_class})`}
+                          aria-label={`${tr("Seat")} ${cell.seat_label} — ${tr(cell.state)} (${tr(seatClassName(cell.seat_class))}${
+                            fares[cell.seat_class] ? `, ${formatMoney(fares[cell.seat_class], currency)}` : ""
+                          })`}
                           onClick={() => toggleSeat(cell)}
                           className={`flex h-11 flex-col items-center justify-center rounded-xl border text-xs font-bold transition-all tabular-nums ${btnCls}`}
                         >
@@ -198,8 +264,8 @@ function ChooseSeatsContent() {
           {/* Accessible Labeled Seat List Parity (FR-034, NFR-21) */}
           {(viewMode === "both" || viewMode === "list") && (
             <Section
-              title="Accessible Labeled Seat List"
-              description="Keyboard and screen-reader selectable seat inventory"
+              title="Seat List"
+              description="The same seats as a list"
               className={viewMode === "both" ? "lg:col-span-6" : "lg:col-span-8"}
             >
               <div className="max-h-[460px] divide-y divide-border overflow-y-auto rounded-xl border border-border">
@@ -212,7 +278,8 @@ function ChooseSeatsContent() {
                     >
                       <div>
                         <p className="font-mono text-xs font-bold text-foreground">
-                          {tr("Seat")} {seat.seat_label} · <span className="font-sans font-medium">{seat.seat_class}</span>
+                          {tr("Seat")} {seat.seat_label} · <span className="font-sans font-medium">{tr(seatClassName(seat.seat_class))}</span>
+                          {seat.fare ? <span className="font-sans font-medium"> · {formatMoney(seat.fare, currency)}</span> : null}
                         </p>
                         <p className="khmer-safe text-[11px] text-muted-fg">
                           {tr("Deck")} {seat.deck}, {tr("Row")} {seat.row_no}
@@ -223,7 +290,7 @@ function ChooseSeatsContent() {
                       </div>
                       <div className="flex items-center gap-2">
                         <Badge tone={isSel ? "primary" : stateBadgeTone(seat.state)}>
-                          {isSel ? "Selected" : seat.state.toUpperCase()}
+                          {isSel ? "Selected" : seat.state.charAt(0).toUpperCase() + seat.state.slice(1)}
                         </Badge>
                         <Button
                           size="sm"
@@ -244,13 +311,15 @@ function ChooseSeatsContent() {
         </div>
       )}
 
-      {/* Sticky Selection Summary Footer */}
-      <div className="flex flex-col items-center justify-between gap-4 rounded-2xl border border-border bg-card p-5 shadow-md sm:flex-row">
-        <div>
-          <p className="khmer-safe text-xs text-muted-fg">{tr("Selected Seats")}</p>
-          <p className="mt-0.5 font-mono text-sm font-bold text-foreground">
+      {/* Always in view, so the next step never needs scrolling */}
+      <div className="sticky bottom-3 z-30 flex items-center justify-between gap-3 rounded-2xl border border-border bg-card p-3.5 shadow-xl sm:p-5">
+        <div className="min-w-0">
+          <p className="khmer-safe text-xs text-muted-fg">
+            {tr("Selected Seats")} ({selectedIds.length} / {paxCount})
+          </p>
+          <p className="mt-0.5 truncate text-sm font-bold text-foreground tabular-nums">
             {selectedSeats.length > 0
-              ? selectedSeats.map((s) => `${s.seat_label} (${s.seat_class})`).join(", ")
+              ? `${selectedSeats.map((s) => s.seat_label).join(", ")} · ${formatMoney(selectedTotal, currency)}`
               : tr("None selected yet")}
           </p>
         </div>
@@ -258,27 +327,10 @@ function ChooseSeatsContent() {
           variant="primary"
           size="lg"
           disabled={selectedSeats.length !== paxCount}
-          onClick={() => {
-            if (typeof window !== "undefined") {
-              window.sessionStorage.setItem(
-                "obrs_cart",
-                JSON.stringify({
-                  trip_id: tripId,
-                  from_call_id: avail?.from_call_id || fromCallId,
-                  to_call_id: avail?.to_call_id || toCallId,
-                  layout_revision: avail?.layout_revision || 1,
-                  service_code: serviceCode,
-                  orig: origCode,
-                  dest: destCode,
-                  date: svcDate,
-                  seats: selectedSeats,
-                })
-              );
-            }
-            router.push("/checkout/quote");
-          }}
+          onClick={handleContinue}
+          className="shrink-0"
         >
-          {tr("Review Fare & Mandatory Charges")}
+          {tr(leg === "outbound" ? "Next: Return Seats" : "Continue")}
           <ArrowRight className="h-4 w-4" />
         </Button>
       </div>

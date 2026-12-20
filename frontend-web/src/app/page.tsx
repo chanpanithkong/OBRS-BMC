@@ -34,7 +34,8 @@ import {
 import { useAuth } from "@/components/auth-provider";
 import { LanguageFlagSwitcher } from "@/components/language-switcher";
 import { Input, Select, Tooltip } from "@/components/ui";
-import { apiFetch, formatMoney } from "@/lib/api";
+import { saveReturnTrip } from "@/lib/booking-flow";
+import { apiFetch, formatMoney, localDate } from "@/lib/api";
 
 interface FlashDeal {
   id: string;
@@ -235,8 +236,8 @@ export default function PublicStorefrontPage() {
   const router = useRouter();
   const { authenticated, principalType, locale, setLocale, theme, setTheme, tr } = useAuth();
 
-  const todayIso = new Date().toISOString().slice(0, 10);
-  const tomorrowIso = new Date(Date.now() + 86400 * 1000).toISOString().slice(0, 10);
+  const todayIso = localDate();
+  const tomorrowIso = localDate(1);
   const addDaysIso = (baseIso: string, days: number) => {
     const dt = new Date(`${baseIso}T00:00:00Z`);
     if (Number.isNaN(dt.getTime())) return tomorrowIso;
@@ -335,8 +336,9 @@ export default function PublicStorefrontPage() {
     router.push(`/search?${qs.toString()}`);
   };
 
-  const navigateRoute = (orig: string, dest: string) => {
+  const navigateRoute = (orig: string, dest: string, promo?: string | null) => {
     const qs = new URLSearchParams({ origin: orig, destination: dest, date, travelers });
+    if (promo) qs.set("promo", promo);
     if (returnDate) qs.set("return_date", returnDate);
     router.push(`/search?${qs.toString()}`);
   };
@@ -353,10 +355,12 @@ export default function PublicStorefrontPage() {
         orig: deal.originCode,
         dest: deal.destCode,
       });
+      if (deal.promoCode) qs.set("promo", deal.promoCode);
+      saveReturnTrip(null);
       router.push(`/seats?${qs.toString()}`);
       return;
     }
-    navigateRoute(deal.originCode, deal.destCode);
+    navigateRoute(deal.originCode, deal.destCode, deal.promoCode);
   };
 
   const exchangeRateKhr = Number(storefrontOp?.exchange_rate_khr || 4000);

@@ -55,7 +55,7 @@ COMPUTED: dict[str, set[str]] = {
 # Additionally fixed once the record exists. "*" freezes the whole record.
 FROZEN_ON_UPDATE: dict[str, set[str]] = {
     "bookings": {
-        "pnr", "currency", "total", "fee_total", "fee_refundable", "hold_id", "quote_id", "account_id",
+        "pnr", "currency", "total", "fee_total", "fee_refundable", "hold_id", "quote_id", "return_hold_id", "account_id",
         "contact_id", "policy_id", "origin_service_date", "purchased_at",
     },
     "tickets": {"*"},

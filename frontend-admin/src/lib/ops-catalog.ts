@@ -1177,7 +1177,6 @@ export const OPS_RESOURCES: OpsResourceMeta[] = [
       { name: "reason_code", label: "Reason", type: "text", required: true, placeholder: "CUSTOMER_REQUEST", suggestions: ["PASSENGER_REQUEST", "CHANGE_OF_PLANS", "ILLNESS", "BOOKED_BY_MISTAKE"] },
     ],
     actions: [
-      { id: "cancel", label: "Commit Cancel", method: "POST", pathTemplate: "/cancellations/{id}/cancel", rowLevel: true, tone: "danger", promptReason: true },
     ],
   },
   {

@@ -411,41 +411,34 @@ async def test_m11_m12_m13_m14_m15_cancel_refund_sod_boarding_swap_shift_reports
     cn_commit = await client.post(
         f"/api/v1/cancellations/{item1['id']}/cancel",
         json={"reason": "TRAVELER_ILLNESS"},
-        headers=_hdr(care, {"Idempotency-Key": "cancel-item1-k1"}),
+        headers=_hdr(sup_mfa, {"Idempotency-Key": "cancel-item1-k1"}),
     )
     assert cn_commit.status_code == 200 and cn_commit.json()["refundable_amount"] == "9.00"
     assert cn_commit.json()["booking_status"] == "confirmed"
 
-    # Find settlement for target_bkg
-    intents = (await client.get("/api/v1/payment-intents", headers=_hdr(fin_mfa))).json()["items"]
-    pi_bkg = next(p for p in intents if p["booking_id"] == target_bkg["id"])
-    stls = (await client.get("/api/v1/settlements", headers=_hdr(fin_mfa))).json()["items"]
-    stl_bkg = next(s for s in stls if s["intent_id"] == pi_bkg["id"])
+    # FR-092: the USD 9.00 refund request opens with the cancellation; nobody has to remember to ask for it
+    opened = cn_commit.json()["refunds"]
+    assert [(r["status"], r["amount"]) for r in opened] == [("requested", "9.00")]
+    rf_id = opened[0]["id"]
 
-    # Request USD 9.00 refund as FIN, verify self-approval is REJECTED (SEC-05), then approve as independent SUP with MFA!
-    rf_req = await client.post(
-        "/api/v1/refunds/request",
-        json={"settlement_id": stl_bkg["id"], "cancel_id": cn_commit.json()["id"], "operation_key": "rfd-item1-op1"},
-        headers=_hdr(fin_mfa),
-    )
-    assert rf_req.status_code == 200 and rf_req.json()["amount"] == "9.00"
-    rf_id = rf_req.json()["id"]
-
-    # AC-093: Second refund request for the same cancelled item is rejected
+    # AC-093: Another refund request for the same cancelled item is rejected
     rf_dup = await client.post(
         "/api/v1/refunds/request",
-        json={"settlement_id": stl_bkg["id"], "cancel_id": cn_commit.json()["id"], "operation_key": "rfd-item1-op2"},
+        json={
+            "settlement_id": opened[0]["settlement_id"], "cancel_id": cn_commit.json()["id"],
+            "operation_key": "rfd-item1-op2",
+        },
         headers=_hdr(fin_mfa),
     )
     assert rf_dup.status_code == 409
 
-    # SEC-05: Self-approval by requester (FIN) is forbidden!
-    self_app = await client.post(f"/api/v1/refunds/{rf_id}/approve", json={}, headers=_hdr(fin_mfa))
+    # SEC-05: the supervisor who cancelled requested this refund, so they cannot approve it
+    self_app = await client.post(f"/api/v1/refunds/{rf_id}/approve", json={}, headers=_hdr(sup_mfa))
     assert self_app.status_code == 403 and self_app.json()["error"]["code"] == "SEPARATION_OF_DUTIES_VIOLATION"
 
-    # Independent SUP with MFA approves & FIN submits refund
-    sup_app = await client.post(f"/api/v1/refunds/{rf_id}/approve", json={}, headers=_hdr(sup_mfa))
-    assert sup_app.status_code == 200 and sup_app.json()["status"] == "approved"
+    # Independent FIN with MFA approves & submits the refund
+    fin_app = await client.post(f"/api/v1/refunds/{rf_id}/approve", json={}, headers=_hdr(fin_mfa))
+    assert fin_app.status_code == 200 and fin_app.json()["status"] == "approved", fin_app.text
     sub_ok = await client.post(f"/api/v1/refunds/{rf_id}/submit", json={}, headers=_hdr(fin_mfa))
     assert sub_ok.status_code == 200 and sub_ok.json()["status"] == "paid"
 

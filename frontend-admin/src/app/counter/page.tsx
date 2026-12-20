@@ -29,6 +29,7 @@ import {
   StatCard,
   statusToTone,
   TableEmpty,
+  revealMessage,
 } from "@/components/ui";
 import { apiFetch, fetchDeskReference, formatDualMoney, formatMoney } from "@/lib/api";
 
@@ -53,7 +54,7 @@ export default function CounterPosDeskPage() {
   const [loadingAvail, setLoadingAvail] = useState(false);
   const [selectedSeatIds, setSelectedSeatIds] = useState<string[]>([]);
   const [travelerNames, setTravelerNames] = useState<string[]>([""]);
-  const [contactPhone, setContactPhone] = useState("+855 12 ");
+  const [contactPhone, setContactPhone] = useState("");
   const [promoCode, setPromoCode] = useState("");
   const [tenderType, setTenderType] = useState("CASH");
   const [lastIssued, setLastIssued] = useState<any | null>(null);
@@ -281,6 +282,33 @@ export default function CounterPosDeskPage() {
     }
   };
 
+  /** The passenger picked a dearer seat on their phone and pays the difference here. */
+  const handleTakeDifference = async (change: any) => {
+    setBusy(true);
+    setBanner(null);
+    try {
+      const res = await apiFetch(`/exchanges/${change.exchange_id}/settle-cash`, {
+        method: "POST",
+        idempotencyKey: `pos-exchange-${change.exchange_id}`,
+        body: JSON.stringify({ shift_id: openShift?.id, finish: true }),
+      });
+      setBanner(
+        res.committed
+          ? { tone: "success", text: tr("Money received. The passenger has a new ticket.") }
+          : { tone: "danger", text: `${tr("Money received, but the ticket was not changed")}: ${res.commit_error || ""}` }
+      );
+      const [booking] = await Promise.all([
+        apiFetch("/bookings/retrieve", { method: "POST", body: JSON.stringify({ pnr: pnrResult.pnr }) }),
+        loadBase(),
+      ]);
+      setPnrResult(booking);
+    } catch (err: any) {
+      setBanner({ tone: "danger", text: err?.message || "Action failed" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (!authenticated || principalType !== "staff") return null;
 
   const canPos = can("BKG", "view") || can("FIN", "view");
@@ -295,7 +323,11 @@ export default function CounterPosDeskPage() {
   const tripOptions = trips.map((t) => {
     const rt = routeById[t.route_id];
     const tm = t.scheduled_start
-      ? new Date(t.scheduled_start).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false })
+      ? new Date(t.scheduled_start).toLocaleTimeString("en-GB", {
+          hour: "2-digit",
+          minute: "2-digit",
+          timeZone: operator?.default_zone || "Asia/Phnom_Penh",
+        })
       : "";
     return {
       value: t.id,
@@ -375,6 +407,9 @@ export default function CounterPosDeskPage() {
 
       {banner && (
         <div
+          key={banner.text}
+          ref={revealMessage}
+          role="status"
           className={`khmer-safe rounded-xl border px-4 py-3 text-xs font-medium ${
             banner.tone === "success"
               ? "border-success/25 bg-success-soft text-success"
@@ -663,8 +698,30 @@ export default function CounterPosDeskPage() {
                   </Badge>
                 </div>
                 <p className="mt-1 text-foreground">
-                  {formatDualMoney(pnrResult.total || 0, rate)} · {pnrResult.tickets?.length || 0} {tr("Tickets")}
+                  {formatDualMoney(pnrResult.total || 0, rate)} · {pnrResult.tickets?.filter((t: any) => t.status !== "superseded").length || 0}{" "}
+                  {tr("Tickets")}
                 </p>
+                {(pnrResult.unpaid_changes || []).map((change: any) => (
+                  <div key={change.exchange_id} className="mt-3 rounded-lg border border-warning/40 bg-warning-soft p-3">
+                    <p className="khmer-safe font-semibold text-warning">
+                      {tr("Ticket change waiting for payment")}:{" "}
+                      {pnrResult.items?.find((it: any) => it.id === change.item_id)?.traveler?.name_display}
+                    </p>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      className="mt-2"
+                      disabled={busy || !openShift}
+                      onClick={() => handleTakeDifference(change)}
+                    >
+                      <Wallet className="h-3.5 w-3.5" />
+                      {tr("Take Cash")} {formatMoney(change.amount_due, change.currency)}
+                    </Button>
+                    {!openShift && (
+                      <p className="khmer-safe mt-1.5 text-[11px] text-warning">{tr("Open a cash shift first.")}</p>
+                    )}
+                  </div>
+                ))}
                 <Button
                   size="sm"
                   variant="outline"

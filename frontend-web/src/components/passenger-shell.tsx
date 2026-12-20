@@ -29,8 +29,8 @@ import {
 const BOOKING_STEPS = [
   { key: "search", label: "Search", match: ["/search"] },
   { key: "seats", label: "Choose Seats", match: ["/seats"] },
-  { key: "quote", label: "Fare & Verification", match: ["/checkout/quote"] },
-  { key: "pay", label: "Payment", match: ["/checkout/pay"] },
+  { key: "quote", label: "Price", match: ["/checkout/quote"] },
+  { key: "pay", label: "Payment", match: ["/checkout/pay", "/checkout/return"] },
   { key: "ticket", label: "Boarding Pass", match: ["/ticket"] },
 ];
 
@@ -134,7 +134,7 @@ export function PassengerShell({ children }: { children: React.ReactNode }) {
               <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#0F172A] text-[#F97316] shadow-xs dark:bg-[#EA580C] dark:text-white">
                 <Bus className="h-5 w-5" />
               </div>
-              <span className="khmer-safe whitespace-nowrap text-sm font-extrabold text-foreground">
+              <span className="khmer-safe hidden whitespace-nowrap text-sm font-extrabold text-foreground min-[420px]:inline">
                 {tr("ICT BMC Express")}
               </span>
             </Link>
@@ -277,7 +277,7 @@ export function PassengerShell({ children }: { children: React.ReactNode }) {
         {/* Booking Funnel Step Indicator */}
         {activeStepIdx >= 0 && (
           <div className="border-t border-border/70 bg-muted/30">
-            <div className="mx-auto flex max-w-7xl items-center gap-2 overflow-x-auto px-4 py-2.5 text-xs sm:px-6 lg:px-8">
+            <div className="mx-auto flex max-w-7xl items-center justify-between gap-1 px-4 py-2.5 text-xs sm:justify-start sm:gap-2 sm:px-6 lg:px-8">
               {BOOKING_STEPS.map((step, idx) => {
                 const done = idx < activeStepIdx;
                 const current = idx === activeStepIdx;
@@ -295,9 +295,10 @@ export function PassengerShell({ children }: { children: React.ReactNode }) {
                       <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-black/10 text-[10px] font-bold">
                         {done ? <Check className="h-3 w-3" /> : idx + 1}
                       </span>
-                      <span className="whitespace-nowrap">{tr(step.label)}</span>
+                      {/* A phone has room for one name: the step you are on */}
+                      <span className={`whitespace-nowrap ${current ? "" : "hidden sm:inline"}`}>{tr(step.label)}</span>
                     </div>
-                    {idx < BOOKING_STEPS.length - 1 && <span className="text-muted-fg/50">→</span>}
+                    {idx < BOOKING_STEPS.length - 1 && <span className="hidden text-muted-fg/50 sm:inline">→</span>}
                   </React.Fragment>
                 );
               })}
