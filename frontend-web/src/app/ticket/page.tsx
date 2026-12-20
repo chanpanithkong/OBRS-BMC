@@ -8,6 +8,7 @@ import { useAuth } from "@/components/auth-provider";
 import { BoardingPassSkeleton } from "@/components/skeletons";
 import { Badge, Button, PageHeader, Section, Select, statusToTone, TableEmpty } from "@/components/ui";
 import { apiFetch, downloadFile } from "@/lib/api";
+import { currentTickets } from "@/lib/booking-flow";
 
 function MobileTicketContent() {
   const router = useRouter();
@@ -30,7 +31,7 @@ function MobileTicketContent() {
             body: JSON.stringify({ pnr }),
           });
           setBooking(res);
-          const first = res.tickets?.find((t: any) => t.id === sp.get("ticket_id")) || res.tickets?.[0];
+          const first = currentTickets(res).find((t: any) => t.id === sp.get("ticket_id")) || currentTickets(res)[0];
           if (first) setSelectedTicketId(first.id);
           return;
         }
@@ -39,7 +40,7 @@ function MobileTicketContent() {
           if (cached) {
             const parsed = JSON.parse(cached);
             setBooking(parsed);
-            if (!selectedTicketId && parsed.tickets?.[0]) setSelectedTicketId(parsed.tickets[0].id);
+            if (!selectedTicketId && currentTickets(parsed)[0]) setSelectedTicketId(currentTickets(parsed)[0].id);
             return;
           }
         }
@@ -51,7 +52,7 @@ function MobileTicketContent() {
               body: JSON.stringify({ pnr: list.items[0].pnr }),
             });
             setBooking(full);
-            if (full.tickets?.[0]) setSelectedTicketId(full.tickets[0].id);
+            if (currentTickets(full)[0]) setSelectedTicketId(currentTickets(full)[0].id);
           }
         }
       } catch {
@@ -65,7 +66,7 @@ function MobileTicketContent() {
   }, [authenticated, sp]);
 
   const activeTicket =
-    booking?.tickets?.find((t: any) => t.id === selectedTicketId) || booking?.tickets?.[0] || null;
+    currentTickets(booking).find((t: any) => t.id === selectedTicketId) || currentTickets(booking)[0] || null;
 
   useEffect(() => {
     const cred = activeTicket?.snapshot?.opaque_credential;
@@ -103,12 +104,12 @@ function MobileTicketContent() {
         </Section>
       ) : (
         <div className="mx-auto max-w-lg space-y-4">
-          {booking?.tickets?.length > 1 && (
+          {currentTickets(booking).length > 1 && (
             <div>
               <Select
                 value={activeTicket.id}
                 onChange={setSelectedTicketId}
-                options={booking.tickets.map((t: any) => ({
+                options={currentTickets(booking).map((t: any) => ({
                   value: t.id,
                   label: `${t.serial} · ${t.snapshot?.traveler_name} (${t.snapshot?.seat_label})`,
                 }))}

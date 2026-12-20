@@ -68,3 +68,16 @@ export function seatsQuery(trip: any, travelers: string, extra: Record<string, s
 /** "VIP" stays; "STANDARD" becomes "Standard". */
 export const seatClassName = (code: string) =>
   code.length <= 3 ? code : code.charAt(0).toUpperCase() + code.slice(1).toLowerCase();
+
+/** After a change the old ticket stays on record for staff, but it no longer boards, so passengers do not see it. */
+export const currentTickets = (booking: any): any[] =>
+  (booking?.tickets || []).filter((t: any) => t.status !== "superseded");
+
+/** Tickets that can still be changed or cancelled. One already used to board cannot, unless that bus was cancelled. */
+export const changeableItems = (booking: any): any[] =>
+  (booking?.items || []).filter(
+    (i: any) =>
+      i.item_state === "active" &&
+      (i.trip_status === "cancelled" ||
+        !(booking.tickets || []).some((t: any) => t.item_id === i.id && t.status === "boarded"))
+  );

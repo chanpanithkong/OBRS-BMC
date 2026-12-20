@@ -93,6 +93,19 @@ export function isPublicPassengerPath(pathname: string): boolean {
   return PUBLIC_PASSENGER_PATHS.some((p) => (p === "/" ? stripped === "/" : stripped === p || stripped.startsWith(`${p}/`)));
 }
 
+/** The signed-in person. While the server cannot answer, ask again for about ten seconds. */
+async function readProfile(): Promise<any> {
+  for (let tries = 1; ; tries++) {
+    try {
+      return await apiFetch("/auth/me");
+    } catch (err: any) {
+      const down = !err?.status || err.status >= 500;
+      if (!down || tries === 5) throw err;
+      await new Promise((r) => setTimeout(r, 2500));
+    }
+  }
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname() || "/";
@@ -214,10 +227,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     try {
-      const me = await apiFetch("/auth/me");
+      const me = await readProfile();
       hydrateFromMe(me);
-    } catch {
-      setStoredTokens(null, null);
+    } catch (err: any) {
+      // Only a refused session signs out; a server that is restarting does not
+      if (err?.status === 401 || err?.status === 403) setStoredTokens(null, null);
       setUser(null);
       setPrincipalType(null);
       setRoleCode("");

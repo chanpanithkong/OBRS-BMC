@@ -16,7 +16,7 @@ import {
   TableEmpty,
 } from "@/components/ui";
 import { apiFetch, downloadFile, formatMoney } from "@/lib/api";
-import { saveLastBooking } from "@/lib/booking-flow";
+import { changeableItems, currentTickets, saveLastBooking } from "@/lib/booking-flow";
 
 const REFUND_TEXT: Record<string, string> = {
   requested: "We received your refund request and are checking it.",
@@ -114,7 +114,7 @@ function ManageBookingContent() {
       `/my-trips/change?pnr=${encodeURIComponent(detail.pnr)}&mode=${mode}${cancelledTrip ? `&item=${cancelledTrip.id}` : ""}`
     );
 
-  const activeItems = (detail?.items || []).filter((i: any) => i.item_state === "active");
+  const activeItems = changeableItems(detail);
   const cancelledTrip = activeItems.find((i: any) => i.trip_status === "cancelled");
 
   return (
@@ -310,7 +310,7 @@ function ManageBookingContent() {
                 ))}
 
                 <div className="space-y-3">
-                  {(detail.tickets || []).map((tkt: any) => {
+                  {currentTickets(detail).map((tkt: any) => {
                     const snap = tkt.snapshot || {};
                     const art = tkt.artifacts?.[0];
                     return (

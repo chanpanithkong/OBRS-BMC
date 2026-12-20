@@ -59,7 +59,7 @@ export async function apiFetch<T = any>(
   let res = await fetch(url, { ...options, headers });
 
   // Automatic silent refresh on 401 when refresh token exists
-  if (res.status === 401 && !options.skipAuth && typeof window !== "undefined" && !url.includes("/auth/")) {
+  if (res.status === 401 && !options.skipAuth && typeof window !== "undefined" && (!url.includes("/auth/") || url.endsWith("/auth/me"))) {
     const refresh = window.localStorage.getItem(REFRESH_KEY);
     if (refresh) {
       const refRes = await fetch("/api/v1/auth/refresh", {

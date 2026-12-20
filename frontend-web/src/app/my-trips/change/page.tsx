@@ -1,6 +1,6 @@
 "use client";
 
-import React, { Suspense, useEffect, useState } from "react";
+import React, { useCallback, Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { AlertCircle, ArrowLeft, CheckCircle2, Repeat, XCircle } from "lucide-react";
 import { useAuth } from "@/components/auth-provider";
@@ -8,7 +8,7 @@ import { ChoiceInput } from "@/components/choice-input";
 import { CheckoutWorkspaceSkeleton } from "@/components/skeletons";
 import { Badge, Button, FieldLabel, Input, PageHeader, Section, Select, TableEmpty } from "@/components/ui";
 import { apiFetch, formatMoney } from "@/lib/api";
-import { saveLastBooking, seatClassName } from "@/lib/booking-flow";
+import { changeableItems, saveLastBooking, seatClassName } from "@/lib/booking-flow";
 
 function ChangeTripContent() {
   const router = useRouter();
@@ -20,6 +20,7 @@ function ChangeTripContent() {
   const [selectedItemId, setSelectedItemId] = useState("");
   const [mode, setMode] = useState<"cancel" | "exchange">(sp.get("mode") === "exchange" ? "exchange" : "cancel");
   const [preview, setPreview] = useState<any | null>(null);
+  const [previewFailed, setPreviewFailed] = useState(false);
   const [reason, setReason] = useState("CHANGE_OF_PLANS");
   // Departures of the same journey, with their free seats and the price difference for this traveler
   const [departures, setDepartures] = useState<any[] | null>(null);
@@ -44,7 +45,7 @@ function ChangeTripContent() {
         }
         if (bkgData) {
           setBooking(bkgData);
-          const active = (bkgData.items || []).filter((i: any) => i.item_state === "active");
+          const active = changeableItems(bkgData);
           const first = active.find((i: any) => i.id === sp.get("item")) || active[0];
           if (first) setSelectedItemId(first.id);
         }
@@ -57,12 +58,15 @@ function ChangeTripContent() {
   }, [pnr]);
 
   // FR-094: Read-only cancellation preview before irreversible commit
-  useEffect(() => {
+  const loadPreview = useCallback(() => {
     if (!selectedItemId || mode !== "cancel") return;
+    setPreview(null);
+    setPreviewFailed(false);
     apiFetch(`/cancellations/${selectedItemId}/preview`)
       .then((res) => setPreview(res))
-      .catch(() => setPreview(null));
+      .catch(() => setPreviewFailed(true));
   }, [selectedItemId, mode]);
+  useEffect(loadPreview, [loadPreview]);
 
   // A prepared exchange belongs to one traveler, departure and seat; any new choice starts over
   useEffect(() => {
@@ -96,7 +100,7 @@ function ChangeTripContent() {
     setBooking(refreshed);
     saveLastBooking(refreshed);
     // The old choice no longer exists once its traveler has moved or cancelled
-    setSelectedItemId((refreshed.items || []).find((i: any) => i.item_state === "active")?.id || "");
+    setSelectedItemId(changeableItems(refreshed)[0]?.id || "");
   };
 
   const handleConfirmCancel = async () => {
@@ -230,7 +234,7 @@ function ChangeTripContent() {
   const stationName = (d: any, end: "from" | "to") =>
     locale === "km" && d[`${end}_station_km`] ? d[`${end}_station_km`] : tr(d[`${end}_station`]);
 
-  const activeItems = (booking?.items || []).filter((i: any) => i.item_state === "active");
+  const activeItems = changeableItems(booking);
 
   return (
     <div className="space-y-6">
@@ -368,6 +372,15 @@ function ChangeTripContent() {
                   >
                     <XCircle className="h-4 w-4" />
                     {processing ? tr("Cancelling...") : tr("Cancel This Ticket")}
+                  </Button>
+                </div>
+              ) : previewFailed ? (
+                <div className="space-y-3">
+                  <p role="alert" className="khmer-safe text-sm text-danger">
+                    {tr("The price could not be calculated. Try again.")}
+                  </p>
+                  <Button variant="outline" size="sm" onClick={loadPreview}>
+                    {tr("Try Again")}
                   </Button>
                 </div>
               ) : (
