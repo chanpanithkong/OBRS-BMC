@@ -695,6 +695,8 @@ async def seed_database(db: AsyncSession) -> None:
     db.add(open_shift)
     await db.flush()
 
+    # A first start in the evening must still work: this ticket was sold before the bus left
+    sold_at = min(now, t02_start - timedelta(hours=1))
     q_counter = await create_price_quote(
         db,
         op1_id,
@@ -705,7 +707,7 @@ async def seed_database(db: AsyncSession) -> None:
         traveler_count=1,
         seat_class="STANDARD",
         currency="USD",
-        now=now,
+        now=sold_at,
     )
     h_counter = await acquire_seat_hold(
         db,
@@ -716,7 +718,7 @@ async def seed_database(db: AsyncSession) -> None:
         trip_id=t02.id,
         quote_id=q_counter.id,
         selections=[{"seat_id": str(seat_by_label["03A"].id), "traveler_ref": "T1"}],
-        now=now,
+        now=sold_at,
     )
     b_counter = await create_pending_booking(
         db,
@@ -727,7 +729,7 @@ async def seed_database(db: AsyncSession) -> None:
         contact_input={"contact_value": "+85517992211", "channel": "sms", "purpose": "service"},
         channel="counter",
         policy_id=pol1.id,
-        now=now,
+        now=sold_at,
     )
     pi_c_doc = await next_document_number(db, op1_id, "PAY", now.year)
     pi_c = PaymentIntent(
@@ -750,7 +752,7 @@ async def seed_database(db: AsyncSession) -> None:
         intent_id=pi_c.id,
         amount=b_counter.total,
         currency="USD",
-        captured_at=now,
+        captured_at=sold_at,
         tender_currency="USD",
         tender_amount=b_counter.total,
         rate_snapshot=Decimal("4000.00000000"),
@@ -777,7 +779,7 @@ async def seed_database(db: AsyncSession) -> None:
         )
     )
     await db.flush()
-    await finalize_booking_confirmation(db, op1_id, "seed", b_counter, stl_c, "seed-confirm-0002", now=now)
+    await finalize_booking_confirmation(db, op1_id, "seed", b_counter, stl_c, "seed-confirm-0002", now=sold_at)
 
     # 9. Operational Notifications for Header Bell
     db.add_all(

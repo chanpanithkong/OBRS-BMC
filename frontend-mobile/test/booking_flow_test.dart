@@ -1,0 +1,269 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:obrs_mobile/app.dart';
+import 'package:obrs_mobile/core/api_client.dart';
+import 'package:obrs_mobile/core/app_state.dart';
+import 'package:obrs_mobile/core/i18n.dart';
+import 'package:obrs_mobile/core/storage.dart';
+import 'package:obrs_mobile/core/theme.dart';
+import 'package:obrs_mobile/models/booking_flow.dart';
+import 'package:obrs_mobile/screens/booking_screen.dart';
+import 'package:obrs_mobile/screens/pay_screen.dart';
+import 'package:obrs_mobile/screens/payment_result_screen.dart';
+import 'package:obrs_mobile/screens/search_screen.dart';
+import 'package:obrs_mobile/screens/seats_screen.dart';
+import 'package:qr_flutter/qr_flutter.dart';
+
+final booking = <String, dynamic>{
+  'id': 'b1',
+  'pnr': 'ABC123',
+  'status': 'ticketed',
+  'total': '12.50',
+  'currency': 'USD',
+  'origin_service_date': '2026-12-21',
+  'items': [
+    {'id': 'i1', 'item_state': 'active', 'trip_status': 'scheduled'},
+  ],
+  'tickets': [
+    {
+      'id': 't1',
+      'item_id': 'i1',
+      'serial': 'TKT-1',
+      'revision': 1,
+      'status': 'issued',
+      'snapshot': {
+        'pnr': 'ABC123',
+        'traveler_name': 'Sok Dara',
+        'seat_label': '1A',
+        'from_station_code': 'PNH',
+        'to_station_code': 'SR',
+        'opaque_credential': 'secret-token',
+      },
+    },
+  ],
+};
+
+void main() {
+  late AppState app;
+  late List<http.Request> sent;
+  late Object Function(http.Request) answer;
+
+  Json bodyOf(String path) =>
+      jsonDecode(sent.lastWhere((r) => r.method == 'POST' && r.url.path == '/api/v1$path').body) as Json;
+
+  setUp(() async {
+    sent = [];
+    final storage = MemoryStorage();
+    final words = {
+      for (final l in [AppLang.km, AppLang.zh])
+        l: (jsonDecode(File('assets/locales/${l.name}.json').readAsStringSync()) as Map).cast<String, String>(),
+    };
+    app = AppState(
+      api: ApiClient(
+        serverUrl: 'http://test',
+        storage: storage,
+        client: MockClient((request) async {
+          sent.add(request);
+          final result = answer(request);
+          if (result is http.Response) return result;
+          return http.Response.bytes(utf8.encode(jsonEncode(result)), 200);
+        }),
+      ),
+      storage: storage,
+      translations: Translations(words),
+    );
+    await app.signIn({
+      'access_token': 'a',
+      'refresh_token': 'r',
+      'principal_type': 'passenger',
+      'user': {'email': 'dara@example.com', 'full_name': 'Sok Dara'},
+    });
+  });
+
+  // The default answers; a test adds its own on top
+  Object common(http.Request r) => switch (r.url.path.replaceFirst('/api/v1', '')) {
+    '/auth/me' => {
+      'principal_type': 'passenger',
+      'user': {'email': 'dara@example.com', 'full_name': 'Sok Dara'},
+    },
+    '/bookings/retrieve' || '/bookings/b1' => booking,
+    '/bookings' when r.method == 'POST' => {'id': 'b1', 'pnr': 'ABC123'},
+    '/bookings' => {
+      'items': [booking],
+    },
+    '/payment-intents/initiate' => {'id': 'p1', 'psp_mode': 'hosted_sandbox'},
+    '/payment-intents/p1/sandbox-pay' => {'outcome': 'captured'},
+    _ => r.url.path.contains('/bookings') ? booking : {'items': <Object>[]},
+  };
+
+  Future<void> show(WidgetTester tester, Widget page) async {
+    tester.view
+      ..physicalSize = const Size(390, 2600)
+      ..devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(AppScope(notifier: app, child: MaterialApp(theme: buildTheme(Brightness.light, AppLang.en), home: page)));
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+
+  Checkout checkout() => Checkout(
+    legs: const [
+      CartLeg(
+        trip: TripChoice(
+          tripId: 't',
+          fromCallId: 'a',
+          toCallId: 'b',
+          date: '2026-12-21',
+          serviceCode: 'EX1',
+          origin: 'PNH',
+          destination: 'SR',
+        ),
+        layoutRevision: 1,
+        seats: [SeatPick(id: 's1', label: '1A', seatClass: 'STANDARD')],
+      ),
+    ],
+    holds: [
+      {'id': 'h1', 'expires_at': DateTime.now().add(const Duration(minutes: 9)).toUtc().toIso8601String()},
+    ],
+    amount: '12.50',
+    currency: 'USD',
+    contact: 'dara@example.com',
+    contactVerified: true,
+  );
+
+  testWidgets('paying books the held seats and shows the booking code', (tester) async {
+    answer = common;
+    await app.saveCheckout(checkout());
+    await show(tester, const PayScreen());
+    await tester.tap(find.text(r'Pay $12.50'));
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pump(const Duration(milliseconds: 200));
+
+    expect(find.text('Booking Confirmed'), findsOneWidget);
+    expect(find.text('PNR: ABC123'), findsOneWidget);
+    expect(app.checkout, isNull);
+    final made = bodyOf('/bookings');
+    expect(made['channel'], 'mobile');
+    expect(made['travelers'], [
+      {'name_display': 'Sok Dara', 'category': 'ADULT'},
+    ]);
+  });
+
+  testWidgets('paying again after a failure does not book twice', (tester) async {
+    var refuse = true;
+    answer = (r) => refuse && r.url.path.endsWith('/initiate')
+        ? http.Response('{"error":{"code":"PSP","message":"Bank is busy"}}', 409)
+        : common(r);
+    await app.saveCheckout(checkout());
+    await show(tester, const PayScreen());
+    await tester.tap(find.text(r'Pay $12.50'));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Bank is busy'), findsOneWidget);
+    refuse = false;
+    await tester.tap(find.text(r'Pay $12.50'));
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Booking Confirmed'), findsOneWidget);
+    expect(sent.where((r) => r.method == 'POST' && r.url.path == '/api/v1/bookings'), hasLength(1));
+  });
+
+  testWidgets('the result page waits for the bank, through a lost connection', (tester) async {
+    var asked = 0;
+    answer = (r) {
+      if (!r.url.path.endsWith('/payment-intents/p1')) return common(r);
+      asked++;
+      if (asked == 2) throw http.ClientException('offline');
+      return {'id': 'p1', 'booking_id': 'b1', 'status': asked < 4 ? 'pending' : 'captured'};
+    };
+    const payment = {'intent_id': 'p1', 'url': 'https://bank.example.com/pay'};
+    await app.savePendingPayment(payment);
+    await show(tester, const PaymentResultScreen(payment: payment));
+    for (var i = 0; i < 2; i++) {
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(find.text('Checking your payment'), findsOneWidget);
+    expect(app.pendingPayment, isNotNull);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.text('Payment received'), findsOneWidget);
+    expect(app.pendingPayment, isNull);
+  });
+
+  testWidgets('a saved ticket opens without internet', (tester) async {
+    answer = (_) => throw http.ClientException('offline');
+    app.saveLastBooking(booking);
+    await show(tester, const BookingScreen(pnr: 'ABC123'));
+    expect(find.text('No internet. This is the copy saved on your phone.'), findsOneWidget);
+    await tester.tap(find.text('Show QR'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byType(QrImageView), findsOneWidget);
+  });
+
+  testWidgets('a round trip opens the seats of both buses', (tester) async {
+    Map<String, dynamic> trip(String from, String to) => {
+      'trip_id': from,
+      'from_call_id': 'a',
+      'to_call_id': 'b',
+      'service_code': 'EX-$from',
+      'pickup_local_date': '2099-01-01',
+      'from_station_code': from,
+      'to_station_code': to,
+      'available_seats': 10,
+      'starting_fare': '12.00',
+    };
+    answer = (r) => r.url.path.endsWith('/trips/search')
+        ? {
+            'items': [trip(r.url.queryParameters['origin']!, r.url.queryParameters['destination']!)],
+          }
+        : common(r);
+    final request = SearchRequest(origin: 'PP', destination: 'SR', date: '2099-01-01', returnDate: '2099-01-02');
+    await show(tester, SearchScreen(request: request));
+    for (var i = 0; i < 2; i++) {
+      await tester.tap(find.text('Choose This Bus').first);
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+    final bar = tester.getSize(find.ancestor(of: find.text('Choose Seats'), matching: find.byType(SafeArea)).first);
+    expect(bar.height, lessThan(400), reason: 'the bar must leave room for the page');
+    await tester.tap(find.text('Choose Seats'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byType(SeatsScreen), findsOneWidget);
+  });
+
+  test('the saved ticket outlives an ended sign-in, but not signing out', () async {
+    answer = (_) => http.Response('{}', 401);
+    app.saveLastBooking(booking);
+    await app.refreshProfile();
+    expect(app.signedIn, isFalse);
+    expect(app.lastBooking, isNotNull);
+    await app.signOut();
+    expect(app.lastBooking, isNull);
+  });
+
+  testWidgets('all five tabs open, in every language and on a small phone with large text', (tester) async {
+    answer = common;
+    app.saveLastBooking(booking);
+    for (final lang in AppLang.values) {
+      app.lang = lang;
+      tester.view
+        ..physicalSize = const Size(320, 640)
+        ..devicePixelRatio = 1;
+      tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+      addTearDown(tester.view.reset);
+      addTearDown(tester.platformDispatcher.clearAllTestValues);
+      await tester.pumpWidget(ObrsApp(key: ValueKey(lang), state: app));
+      for (final tab in AppTab.values) {
+        app.openTab(tab);
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(tester.takeException(), isNull, reason: '$lang $tab');
+      }
+    }
+  });
+}

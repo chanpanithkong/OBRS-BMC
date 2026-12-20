@@ -579,7 +579,9 @@ def _register_single_resource(
                     hold_id=hold_id,
                     travelers_input=list(payload.get("travelers") or []),
                     contact_input=payload.get("contact"),
-                    channel=str(payload.get("channel") or "web") if is_staff(ctx) else "web",
+                    channel=str(payload.get("channel") or "web")
+                    if is_staff(ctx)
+                    else ("mobile" if payload.get("channel") == "mobile" else "web"),
                     account_id=ctx.passenger.id if ctx.passenger else (
                         _as_uuid(payload, "account_id") if is_staff(ctx) and payload.get("account_id") else None
                     ),

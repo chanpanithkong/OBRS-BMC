@@ -380,6 +380,8 @@ async def get_public_storefront(
                     seen_deal_keys.add(deal_key)
                     tz_o = ZoneInfo(st_o.zone or settings.DEFAULT_TIMEZONE)
                     dep_u = ensure_utc(tc_o.revised_departure or tc_o.departure_at) or now
+                    if dep_u <= now:
+                        continue  # this bus has left; its seats can no longer be bought
                     promo_disc = Decimal(str(top_promo.discount)) if top_promo else Decimal("0.00")
                     sale_usd = max(min_fare - promo_disc, Decimal("1.00"))
                     orig_usd = min_fare if promo_disc > 0 else min_fare
