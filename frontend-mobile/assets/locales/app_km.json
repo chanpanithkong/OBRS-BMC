@@ -36,5 +36,14 @@
   "Guest, without an account": "ភ្ញៀវ (គ្មានគណនី)",
   "Fewer travelers": "បន្ថយអ្នកដំណើរ",
   "More travelers": "បន្ថែមអ្នកដំណើរ",
-  "Change search": "ប្តូរការស្វែងរក"
+  "Change search": "ប្តូរការស្វែងរក",
+  "Server address": "អាសយដ្ឋានម៉ាស៊ីនមេ",
+  "Only test versions of the app show this.": "មានតែកម្មវិធីសាកល្បងប៉ុណ្ណោះដែលបង្ហាញវា។",
+  "Change server": "ប្តូរម៉ាស៊ីនមេ",
+  "Enter an address such as 192.168.1.10:8080": "បញ្ចូលអាសយដ្ឋាន ឧទាហរណ៍ 192.168.1.10:8080",
+  "No booking server answers there. Check the address, and that the phone is on the same Wi-Fi.": "គ្មានម៉ាស៊ីនមេកក់សំបុត្រឆ្លើយតបទេ។ សូមពិនិត្យអាសយដ្ឋាន ហើយប្រាកដថាទូរស័ព្ទប្រើ Wi-Fi តែមួយ។",
+  "Connected to the server": "បានភ្ជាប់ទៅម៉ាស៊ីនមេ",
+  "You are signed out, and the ticket saved on this phone is removed.": "អ្នកនឹងត្រូវចាកចេញ ហើយសំបុត្រដែលរក្សាទុកក្នុងទូរស័ព្ទនេះនឹងត្រូវលុប។",
+  "Checking…": "កំពុងពិនិត្យ…",
+  "Connect": "ភ្ជាប់"
 }

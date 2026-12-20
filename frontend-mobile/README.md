@@ -19,11 +19,19 @@ flutter run
 ```
 
 The app looks for the server at `http://10.0.2.2:8080` on an Android emulator and at `http://localhost:8080` elsewhere.
-A real phone needs the address of your computer:
+`--dart-define=API_BASE_URL=http://192.168.1.10:8080` starts it with another address.
+
+## Put a test app on your own phone
 
 ```powershell
-flutter run --dart-define=API_BASE_URL=http://192.168.1.10:8080
+flutter build apk --profile
 ```
+
+The file is `build/app/outputs/flutter-apk/app-profile.apk`. Copy it to the phone and install it. Then open
+**Account > Server address > Change server** and type the address of your computer (`ipconfig` shows it), for example
+`192.168.1.10`. The phone must be on the same Wi-Fi. When the address changes, type the new one: no new APK is needed.
+
+Only debug and profile builds have this setting, and only they connect without HTTPS. Do not give them to passengers.
 
 ## Build it for passengers
 

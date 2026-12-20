@@ -326,6 +326,49 @@ void main() {
     expect(card.width, lessThan(641));
   });
 
+  testWidgets('another server is checked first, and gets nothing of the old one', (tester) async {
+    app.saveLastBooking(booking);
+    answer = (r) => r.url.path == '/health/ready'
+        ? (r.url.host == '10.0.0.5' ? {'status': 'ready', 'ticket_key_id': 'k'} : http.Response('no', 404))
+        : common(r);
+    tester.view
+      ..physicalSize = const Size(390, 2600)
+      ..devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    app.openTab(AppTab.account);
+    await tester.pumpWidget(ObrsApp(state: app));
+    await tester.pump(const Duration(milliseconds: 50));
+
+    await tester.tap(find.text('Change server'));
+    await tester.pumpAndSettle();
+    final field = find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextField));
+    await tester.enterText(field, '10.0.0.4');
+    await tester.tap(find.text('Connect'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('No booking server answers there'), findsOneWidget);
+    expect(app.api.serverUrl, 'http://test');
+    expect(app.signedIn, isTrue);
+
+    await tester.enterText(field, '10.0.0.5');
+    await tester.tap(find.text('Connect'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.text('http://10.0.0.5:8080'), findsOneWidget);
+    expect(app.signedIn, isFalse);
+    expect(app.lastBooking, isNull);
+    final toNew = sent.where((r) => r.url.host == '10.0.0.5');
+    expect(toNew.length, greaterThan(1));
+    expect(toNew.where((r) => r.headers.containsKey('Authorization')), isEmpty);
+
+    // The next start of the app uses it too
+    final next = AppState(
+      api: ApiClient(serverUrl: 'http://test', storage: app.storage),
+      storage: app.storage,
+      translations: app.translations,
+    );
+    expect(next.api.serverUrl, 'http://10.0.0.5:8080');
+  });
+
   testWidgets('all five tabs open, in every language and on a small phone with large text', (tester) async {
     answer = common;
     app.saveLastBooking(booking);

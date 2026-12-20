@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart' show ThemeMode;
 
 import '../models/booking_flow.dart';
 import 'api_client.dart';
+import 'config.dart';
 import 'i18n.dart';
 import 'storage.dart';
 
@@ -14,10 +15,13 @@ enum AppTab { home, search, trips, ticket, account }
 class AppState extends ChangeNotifier {
   AppState({required this.api, required this.storage, required this.translations}) {
     api.onSessionEnded = _clearSession;
+    final server = storage.read(_serverKey);
+    if (AppConfig.canChangeServer && server != null) api.serverUrl = server;
     lang = AppLang.values.asNameMap()[storage.read(_langKey)] ?? AppLang.en;
     themeMode = ThemeMode.values.asNameMap()[storage.read(_themeKey)] ?? ThemeMode.system;
   }
 
+  static const _serverKey = 'obrs_server';
   static const _langKey = 'obrs_locale';
   static const _themeKey = 'obrs_theme';
   static const _profileKey = 'obrs_profile';
@@ -127,6 +131,20 @@ class AppState extends ChangeNotifier {
     lastBooking = null;
     await storage.write(_lastBookingKey, null);
     notifyListeners();
+  }
+
+  /// Nothing of the old server may reach the new one: not the sign-in, and not its bookings.
+  Future<void> changeServer(String url) async {
+    if (!AppConfig.canChangeServer || url == api.serverUrl) return;
+    await api.setTokens(null, null);
+    api.serverUrl = url;
+    operator = null;
+    lastBooking = null;
+    stations = const [];
+    searchRequest = null;
+    _clearSession();
+    await storage.write(_lastBookingKey, null);
+    await storage.write(_serverKey, url);
   }
 
   void _applyProfile(Json data) {

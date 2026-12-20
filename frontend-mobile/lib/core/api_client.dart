@@ -31,7 +31,7 @@ class ApiClient {
   static const _refreshKey = 'obrs_refresh_token';
   static const _timeout = Duration(seconds: 30);
 
-  final String serverUrl;
+  String serverUrl;
   final AppStorage storage;
   final http.Client _http;
 
@@ -66,6 +66,16 @@ class ApiClient {
 
   Future<Uint8List> download(String path, {Map<String, String>? query}) async =>
       (await _send('GET', path, query: query)).bodyBytes;
+
+  /// Whether a booking server answers at this address. Sends no sign-in.
+  Future<bool> answersAt(String url) async {
+    try {
+      final res = await _http.get(Uri.parse('$url/health/ready')).timeout(const Duration(seconds: 8));
+      return res.statusCode == 200 && _decode(res)['ticket_key_id'] != null;
+    } catch (_) {
+      return false;
+    }
+  }
 
   Json _decode(http.Response res) {
     if (res.statusCode == 204 || res.bodyBytes.isEmpty) return {};

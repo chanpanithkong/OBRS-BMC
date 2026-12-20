@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:obrs_mobile/core/config.dart';
 import 'package:obrs_mobile/core/format.dart';
 import 'package:obrs_mobile/models/booking_flow.dart';
 import 'package:obrs_mobile/screens/bank_page.dart';
@@ -20,6 +21,17 @@ CartLeg leg(String trip, List<String> seats) => CartLeg(
 );
 
 void main() {
+  test('reads the server address a tester types', () {
+    expect(AppConfig.parseServer(' 192.168.1.10 '), 'http://192.168.1.10:8080');
+    expect(AppConfig.parseServer('192.168.1.10:9000'), 'http://192.168.1.10:9000');
+    expect(AppConfig.parseServer('http://192.168.1.10:8080/login'), 'http://192.168.1.10:8080');
+    expect(AppConfig.parseServer('booking.example.com'), 'https://booking.example.com');
+    expect(AppConfig.parseServer('https://booking.example.com/'), 'https://booking.example.com');
+    for (final wrong in ['', 'two words', 'ftp://example.com', 'http://']) {
+      expect(AppConfig.parseServer(wrong), isNull, reason: wrong);
+    }
+  });
+
   test('money', () {
     expect(formatMoney('12.5'), r'$12.50');
     expect(formatMoney(50000, 'KHR'), contains('50,000'));

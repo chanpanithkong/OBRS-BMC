@@ -36,5 +36,14 @@
   "Guest, without an account": "访客（无账户）",
   "Fewer travelers": "减少乘客",
   "More travelers": "增加乘客",
-  "Change search": "修改搜索"
+  "Change search": "修改搜索",
+  "Server address": "服务器地址",
+  "Only test versions of the app show this.": "仅测试版应用显示此项。",
+  "Change server": "更换服务器",
+  "Enter an address such as 192.168.1.10:8080": "请输入地址，例如 192.168.1.10:8080",
+  "No booking server answers there. Check the address, and that the phone is on the same Wi-Fi.": "该地址没有订票服务器响应。请检查地址，并确认手机连接的是同一 Wi-Fi。",
+  "Connected to the server": "已连接到服务器",
+  "You are signed out, and the ticket saved on this phone is removed.": "您将被登出，并且此手机上保存的车票会被删除。",
+  "Checking…": "正在检查…",
+  "Connect": "连接"
 }

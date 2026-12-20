@@ -3,11 +3,13 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/api_client.dart';
 import '../core/app_state.dart';
+import '../core/config.dart';
 import '../core/theme.dart';
 import '../models/booking_flow.dart';
 import '../widgets/booking_lookup.dart';
 import '../widgets/contact_code.dart';
 import '../widgets/page_frame.dart';
+import '../widgets/server_address.dart';
 import '../widgets/ui.dart';
 import 'account_screen.dart';
 
@@ -208,6 +210,7 @@ class _SignInScreenState extends State<SignInScreen> with AppAccess {
             ),
         ],
         const AppSettings(),
+        if (AppConfig.canChangeServer) const ServerAddress(),
       ],
     );
   }

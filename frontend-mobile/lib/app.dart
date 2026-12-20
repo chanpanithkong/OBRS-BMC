@@ -29,7 +29,8 @@ class ObrsApp extends StatelessWidget {
           theme: buildTheme(Brightness.light, app.lang),
           darkTheme: buildTheme(Brightness.dark, app.lang),
           themeMode: app.themeMode,
-          home: const MainShell(),
+          // Another server: every page starts again
+          home: MainShell(key: ValueKey(app.api.serverUrl)),
         );
       },
     ),

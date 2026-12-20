@@ -2,11 +2,13 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/api_client.dart';
 import '../core/app_state.dart';
+import '../core/config.dart';
 import '../core/format.dart';
 import '../core/i18n.dart';
 import '../core/theme.dart';
 import '../models/booking_flow.dart';
 import '../widgets/page_frame.dart';
+import '../widgets/server_address.dart';
 import '../widgets/ui.dart';
 import 'sign_in_screen.dart';
 
@@ -189,6 +191,7 @@ class _AccountState extends State<_Account> with AppAccess {
           ),
         ),
         const AppSettings(),
+        if (AppConfig.canChangeServer) const ServerAddress(),
         if (_preferences.isNotEmpty)
           Section(
             title: tr('Communication & Alert Preferences'),

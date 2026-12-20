@@ -4,4 +4,6 @@
          to allow setting breakpoints, to provide hot reload, etc.
     -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- The test app for your own phone: the server address can be changed and has no HTTPS. -->
+    <application android:usesCleartextTraffic="true"/>
 </manifest>
