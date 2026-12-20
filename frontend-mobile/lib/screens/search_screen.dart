@@ -7,6 +7,7 @@ import '../core/theme.dart';
 import '../models/booking_flow.dart';
 import '../widgets/page_frame.dart';
 import '../widgets/search_form.dart';
+import '../widgets/ticket_shape.dart';
 import '../widgets/ui.dart';
 import 'seats_screen.dart';
 
@@ -29,7 +30,9 @@ class _SearchScreenState extends State<SearchScreen> with AppAccess {
   String? _returnKey;
   String _problem = '';
   bool _loading = false;
-  final _resultsTop = GlobalKey();
+
+  /// The form is folded into one line once a search has started.
+  bool _editing = false;
   final _returnTop = GlobalKey();
 
   bool get _roundTrip => _shown?.returnDate.isNotEmpty ?? false;
@@ -62,6 +65,7 @@ class _SearchScreenState extends State<SearchScreen> with AppAccess {
       _outboundKey = _returnKey = null;
       _problem = problem;
       _loading = problem.isEmpty;
+      _editing = problem.isNotEmpty;
     });
     if (problem.isNotEmpty) return;
     try {
@@ -74,7 +78,6 @@ class _SearchScreenState extends State<SearchScreen> with AppAccess {
         _outbound = found[0];
         _return = found.length > 1 ? found[1] : const [];
       });
-      _scrollTo(_resultsTop);
     } on ApiException {
       if (!mounted || _shown != r) return;
       setState(() => _problem = tr('The search did not work. Check your connection and try again.'));
@@ -110,7 +113,7 @@ class _SearchScreenState extends State<SearchScreen> with AppAccess {
     final back = _picked(_return, _returnKey);
     String summary(Json? t) => t == null
         ? tr('Not chosen yet')
-        : '${t['service_code']} · ${t['pickup_local_date']} ${t['boarding_local_time']}';
+        : '${friendlyDate(context, '${t['pickup_local_date']}')} · ${t['boarding_local_time']}';
 
     return PageFrame(
       title: tr('Find a Bus'),
@@ -125,27 +128,50 @@ class _SearchScreenState extends State<SearchScreen> with AppAccess {
                 const SizedBox(height: 8),
                 AppButton(
                   label: back == null ? tr('Continue One Way') : tr('Choose Seats'),
-                  icon: Icons.arrow_forward,
+                  icon: Icons.arrow_forward_rounded,
                   onPressed: () => _openSeats(outbound, back),
                 ),
               ],
             )
           : null,
       children: [
-        Section(
-          child: SearchForm(initial: widget.request, busy: _loading, onSearch: _search),
-        ),
-        SizedBox(key: _resultsTop),
+        if (shown == null || _editing)
+          Section(
+            child: SearchForm(initial: shown ?? widget.request, busy: _loading, onSearch: _search),
+          )
+        else ...[
+          _Summary(request: shown, onEdit: () => setState(() => _editing = true)),
+          _DayStrip(
+            date: shown.date,
+            onPick: (day) => _search(
+              SearchRequest(
+                origin: shown.origin,
+                destination: shown.destination,
+                date: day,
+                returnDate: _roundTrip && shown.returnDate.compareTo(day) < 0 ? day : shown.returnDate,
+                travelers: shown.travelers,
+                promoCode: shown.promoCode,
+              ),
+            ),
+          ),
+        ],
         if (_loading)
           const LoadingCards()
         else if (_problem.isNotEmpty)
-          Notice(_problem)
+          Notice(
+            _problem,
+            child: _editing || shown == null
+                ? null
+                : AppButton(
+                    label: tr('Try Again'),
+                    small: true,
+                    kind: ButtonKind.outline,
+                    onPressed: () => _search(shown),
+                  ),
+          )
         else if (shown != null) ...[
           if (_roundTrip)
-            Text(
-              '${tr('Outbound Departures')} · ${shown.origin} → ${shown.destination} (${shown.date})',
-              style: text.titleMedium,
-            ),
+            Text('${tr('Outbound Departures')} · ${shown.origin} → ${shown.destination}', style: text.titleMedium),
           if (_outbound.isEmpty)
             Section(
               child: EmptyState(
@@ -167,7 +193,7 @@ class _SearchScreenState extends State<SearchScreen> with AppAccess {
             ),
           if (_roundTrip) ...[
             Text(
-              '${tr('Return Departures')} · ${shown.destination} → ${shown.origin} (${shown.returnDate})',
+              '${tr('Return Departures')} · ${shown.destination} → ${shown.origin} · ${friendlyDate(context, shown.returnDate)}',
               key: _returnTop,
               style: text.titleMedium,
             ),
@@ -189,6 +215,116 @@ class _SearchScreenState extends State<SearchScreen> with AppAccess {
           ],
         ],
       ],
+    );
+  }
+}
+
+/// What was searched, in one line. A tap opens the form again.
+class _Summary extends StatelessWidget {
+  const _Summary({required this.request, required this.onEdit});
+
+  final SearchRequest request;
+  final VoidCallback onEdit;
+
+  @override
+  Widget build(BuildContext context) {
+    final app = context.app;
+    final p = context.colors;
+    final text = Theme.of(context).textTheme;
+    String name(String code) {
+      final s = app.stations.where((s) => s['code'] == code).firstOrNull;
+      return s == null ? code : app.place(s['display_name'], s['display_name_km']);
+    }
+
+    return DecoratedBox(
+      decoration: p.surface(),
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(22),
+          onTap: onEdit,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Row(
+              children: [
+                const IconTile(Icons.route_rounded),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('${name(request.origin)} → ${name(request.destination)}', style: text.titleSmall),
+                      const SizedBox(height: 2),
+                      Text(
+                        [
+                          friendlyDate(context, request.date),
+                          if (request.returnDate.isNotEmpty) friendlyDate(context, request.returnDate),
+                          '${request.travelers} ${app.tr('Traveler(s)')}',
+                        ].join(' · '),
+                        style: text.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Tooltip(
+                  message: app.tr('Change search'),
+                  child: Icon(Icons.tune_rounded, color: p.primary),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The days around the one searched, to look at another day with one tap.
+class _DayStrip extends StatelessWidget {
+  const _DayStrip({required this.date, required this.onPick});
+
+  final String date;
+  final ValueChanged<String> onPick;
+
+  Widget _day(BuildContext context, String day) {
+    final p = context.colors;
+    final chosen = day == date;
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: Semantics(
+        button: true,
+        selected: chosen,
+        child: Material(
+          color: chosen ? Palette.brand : p.card,
+          borderRadius: BorderRadius.circular(14),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: chosen ? null : () => onPick(day),
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 44),
+              alignment: Alignment.center,
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              child: Text(
+                friendlyDate(context, day),
+                style: Theme.of(context).textTheme.labelMedium!.copyWith(color: chosen ? Colors.white : p.text),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final today = localDate();
+    final before = addDays(date, -1);
+    final first = before.compareTo(today) < 0 ? today : before;
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      clipBehavior: Clip.none,
+      child: Row(children: [for (var i = 0; i < 8; i++) _day(context, addDays(first, i))]),
     );
   }
 }
@@ -220,105 +356,109 @@ class _TripCard extends StatelessWidget {
     final onSale = trip['sales_enabled'] != false;
     final newTime = trip['revised_boarding_local_time'];
 
-    Widget stop(String time, Object? station, {bool end = false, Widget? extra}) => Column(
-      crossAxisAlignment: end ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-      children: [
-        Text(time, style: text.titleLarge),
-        Text('$station', style: text.bodySmall),
-        ?extra,
-      ],
+    Widget stop(String time, Object? station, {bool end = false, Widget? extra}) => Expanded(
+      flex: 5,
+      child: Column(
+        crossAxisAlignment: end ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+        children: [
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(time, style: text.headlineSmall!.copyWith(fontFeatures: const [FontFeature.tabularFigures()])),
+          ),
+          Text('$station', style: text.labelMedium!.copyWith(color: p.mutedText)),
+          ?extra,
+        ],
+      ),
     );
 
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: p.card,
-        border: Border.all(color: picked ? p.primary : p.border, width: picked ? 2 : 1),
-        borderRadius: BorderRadius.circular(16),
-      ),
-      child: Column(
+    return TicketCard(
+      selected: picked,
+      top: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              StatusBadge('${trip['service_code']}', tone: Tone.primary),
-              StatusBadge(
-                '$free / ${trip['total_seats']} ${app.tr('Seats Free')}',
-                tone: enough ? Tone.success : Tone.warning,
-                dot: true,
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Text('${trip['route_name']}', style: text.titleSmall),
-          const SizedBox(height: 10),
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              stop(
-                '${newTime ?? trip['boarding_local_time']}',
-                trip['from_station_code'],
-                extra: newTime == null
-                    ? null
-                    : Text(
-                        '${app.tr('New time, was')} ${trip['boarding_local_time']}',
-                        style: text.labelSmall!.copyWith(color: p.warning),
-                      ),
-              ),
-              Expanded(
-                child: Column(
-                  children: [
-                    const SizedBox(height: 4),
-                    Text(formatDuration(trip['duration_minutes']), style: text.labelSmall),
-                    Icon(Icons.arrow_right_alt, color: p.mutedText),
-                  ],
-                ),
-              ),
+              Expanded(child: Text('${trip['route_name']}', style: text.titleSmall)),
+              const SizedBox(width: 8),
+              Text('${trip['service_code']}', style: text.labelSmall!.copyWith(color: p.mutedText)),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              stop('${newTime ?? trip['boarding_local_time']}', trip['from_station_code']),
+              Expanded(flex: 6, child: RouteLine(label: formatDuration(trip['duration_minutes']))),
               stop(
                 '${trip['arrival_local_time']}',
                 trip['to_station_code'],
                 end: true,
                 extra: trip['arrival_local_date'] == trip['pickup_local_date']
                     ? null
-                    : Text('${trip['arrival_local_date']}', style: text.labelSmall!.copyWith(color: p.info)),
+                    : Text(
+                        friendlyDate(context, '${trip['arrival_local_date']}'),
+                        style: text.labelSmall!.copyWith(color: p.info),
+                      ),
               ),
             ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 12),
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Icon(Icons.place_outlined, size: 16, color: p.primary),
-              const SizedBox(width: 4),
-              Expanded(
-                child: Text(
-                  '${trip['from_boarding_address'] ?? ''} · ${trip['pickup_local_date']}',
-                  style: text.bodySmall,
-                ),
-              ),
+              Icon(Icons.location_on_outlined, size: 17, color: p.mutedText),
+              const SizedBox(width: 6),
+              Expanded(child: Text('${trip['from_boarding_address'] ?? ''}', style: text.bodySmall)),
             ],
           ),
-          const Divider(height: 24),
-          Text(app.tr('Starting Fare / Seat'), style: text.labelSmall!.copyWith(color: p.mutedText)),
-          Text(formatDualMoney(trip['starting_fare'], rate), style: text.titleMedium),
           const SizedBox(height: 10),
-          AppButton(
-            wide: true,
-            kind: picking && !picked ? ButtonKind.outline : ButtonKind.primary,
-            icon: picked ? Icons.check : Icons.directions_bus_outlined,
-            onPressed: onSale && enough ? onChoose : null,
-            label: !onSale
-                ? app.tr('Sales Paused')
-                : !enough
-                ? app.tr('Not Enough Seats')
-                : !picking
-                ? app.tr('Choose Seats')
-                : picked
-                ? app.tr('Chosen')
-                : app.tr('Choose This Bus'),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              StatusBadge(
+                '$free / ${trip['total_seats']} ${app.tr('Seats Free')}',
+                tone: enough ? Tone.success : Tone.warning,
+                dot: true,
+              ),
+              if (newTime != null)
+                StatusBadge('${app.tr('New time, was')} ${trip['boarding_local_time']}', tone: Tone.warning),
+            ],
+          ),
+        ],
+      ),
+      bottom: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(app.tr('Starting Fare / Seat'), style: text.labelSmall!.copyWith(color: p.mutedText)),
+                Text(formatMoney(trip['starting_fare']), style: text.titleLarge),
+                Text(formatMoney(toNumber(trip['starting_fare']) * rate, 'KHR'), style: text.bodySmall),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: AppButton(
+                kind: picking && !picked ? ButtonKind.secondary : ButtonKind.primary,
+                icon: picked ? Icons.check_rounded : null,
+                onPressed: onSale && enough ? onChoose : null,
+                label: !onSale
+                    ? app.tr('Sales Paused')
+                    : !enough
+                    ? app.tr('Not Enough Seats')
+                    : !picking
+                    ? app.tr('Choose Seats')
+                    : picked
+                    ? app.tr('Chosen')
+                    : app.tr('Choose This Bus'),
+              ),
+            ),
           ),
         ],
       ),

@@ -165,7 +165,7 @@ class _PayScreenState extends State<PayScreen> with AppAccess {
                     ),
                   AppButton(
                     label: _paying ? tr('Paying...') : '${tr('Pay')} $amount',
-                    icon: Icons.lock_outline,
+                    icon: Icons.lock_rounded,
                     busy: _paying,
                     onPressed: verified ? _pay : null,
                   ),
@@ -177,14 +177,10 @@ class _PayScreenState extends State<PayScreen> with AppAccess {
           valueListenable: _secondsLeft,
           builder: (context, seconds, _) => Container(
             padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: p.warningSoft,
-              border: Border.all(color: p.warning.withValues(alpha: 0.35)),
-              borderRadius: BorderRadius.circular(14),
-            ),
+            decoration: BoxDecoration(color: p.warningSoft, borderRadius: BorderRadius.circular(18)),
             child: Row(
               children: [
-                Icon(Icons.schedule, size: 19, color: p.warning),
+                Icon(Icons.timer_rounded, size: 22, color: p.warning),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
@@ -195,7 +191,7 @@ class _PayScreenState extends State<PayScreen> with AppAccess {
                 ExcludeSemantics(
                   child: Text(
                     '${'${seconds ~/ 60}'.padLeft(2, '0')}:${'${seconds % 60}'.padLeft(2, '0')}',
-                    style: text.titleMedium!.copyWith(
+                    style: text.titleLarge!.copyWith(
                       color: p.warning,
                       fontFeatures: const [FontFeature.tabularFigures()],
                     ),
@@ -254,9 +250,9 @@ class _PayScreenState extends State<PayScreen> with AppAccess {
           child: Column(
             children: [
               for (final (code, icon, label) in [
-                ('HOSTED_CARD', Icons.credit_card, tr('Bank Card (Visa / Mastercard)')),
+                ('HOSTED_CARD', Icons.credit_card_rounded, tr('Bank Card (Visa / Mastercard)')),
                 ('KHQR_BAKONG', Icons.qr_code_2, tr('KHQR / Bakong')),
-                ('ABA_PAY', Icons.account_balance_outlined, tr('ABA Pay')),
+                ('ABA_PAY', Icons.account_balance_rounded, tr('ABA Pay')),
               ])
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
@@ -265,10 +261,14 @@ class _PayScreenState extends State<PayScreen> with AppAccess {
                     onTap: _paying ? null : () => setState(() => _tender = code),
                     child: Row(
                       children: [
-                        Icon(icon, size: 22, color: _tender == code ? p.primary : p.mutedText),
+                        IconTile(icon, tone: _tender == code ? Tone.primary : Tone.neutral),
                         const SizedBox(width: 12),
                         Expanded(child: Text(label, style: text.titleSmall)),
-                        if (_tender == code) Icon(Icons.check_circle, size: 20, color: p.primary),
+                        Icon(
+                          _tender == code ? Icons.radio_button_checked_rounded : Icons.radio_button_off_rounded,
+                          size: 22,
+                          color: _tender == code ? p.primary : p.mutedText,
+                        ),
                       ],
                     ),
                   ),
@@ -311,23 +311,54 @@ class _Confirmed extends StatelessWidget {
         title: app.tr('Booking Confirmed'),
         step: 4,
         children: [
-          Notice(
-            app.tr('Your tickets are ready. Show the QR code when you board.'),
-            title: app.tr('Payment received'),
-            tone: Tone.success,
-            child: Text('PNR: $pnr', style: text.titleLarge),
+          Section(
+            child: Semantics(
+              liveRegion: true,
+              child: SizedBox(
+                width: double.infinity,
+                child: Column(
+                  children: [
+                    const SizedBox(height: 10),
+                    const IconTile(Icons.check_rounded, tone: Tone.success, size: 84, round: true),
+                    const SizedBox(height: 16),
+                    Text(app.tr('Payment received'), textAlign: TextAlign.center, style: text.titleLarge),
+                    const SizedBox(height: 4),
+                    Text(
+                      app.tr('Your tickets are ready. Show the QR code when you board.'),
+                      textAlign: TextAlign.center,
+                      style: text.bodySmall,
+                    ),
+                    const SizedBox(height: 16),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+                      decoration: BoxDecoration(color: context.colors.accent, borderRadius: BorderRadius.circular(16)),
+                      child: Text('PNR: $pnr', style: text.titleLarge!.copyWith(color: context.colors.primary)),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                ),
+              ),
+            ),
           ),
           for (final t in tickets)
             Section(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+              child: Row(
                 children: [
-                  Text('${t['serial']}', style: text.labelSmall!.copyWith(color: context.colors.primary)),
-                  Text('${snapshotOf(t)['traveler_name']}', style: text.titleSmall),
-                  Text(
-                    '${app.tr('Seat')} ${snapshotOf(t)['seat_label']} · '
-                    '${snapshotOf(t)['from_station_code']} → ${snapshotOf(t)['to_station_code']}',
-                    style: text.bodySmall,
+                  const IconTile(Icons.event_seat_rounded),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('${snapshotOf(t)['traveler_name']}', style: text.titleSmall),
+                        Text(
+                          '${app.tr('Seat')} ${snapshotOf(t)['seat_label']} · '
+                          '${snapshotOf(t)['from_station_code']} → ${snapshotOf(t)['to_station_code']}',
+                          style: text.bodySmall,
+                        ),
+                        Text('${t['serial']}', style: text.labelSmall!.copyWith(color: context.colors.mutedText)),
+                      ],
+                    ),
                   ),
                 ],
               ),

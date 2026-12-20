@@ -7,6 +7,7 @@ import '../core/theme.dart';
 import '../models/booking_flow.dart';
 import '../widgets/page_frame.dart';
 import '../widgets/pdf_button.dart';
+import '../widgets/ticket_shape.dart';
 import '../widgets/ui.dart';
 import 'change_screen.dart';
 import 'ticket_screen.dart';
@@ -77,7 +78,6 @@ class _BookingScreenState extends State<BookingScreen> with AppAccess {
   @override
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
-    final p = context.colors;
     final booking = _booking;
     if (booking == null) {
       return PageFrame(
@@ -103,7 +103,10 @@ class _BookingScreenState extends State<BookingScreen> with AppAccess {
       children: [
         if (_savedCopy) Notice(tr('No internet. This is the copy saved on your phone.'), tone: Tone.warning),
         if (_problem.isNotEmpty) Notice(_problem),
-        Section(
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(gradient: Palette.night, borderRadius: BorderRadius.circular(24)),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -112,15 +115,31 @@ class _BookingScreenState extends State<BookingScreen> with AppAccess {
                   Expanded(
                     child: SelectableText(
                       'PNR: ${booking['pnr']}',
-                      style: text.titleLarge!.copyWith(color: p.primary),
+                      style: text.headlineSmall!.copyWith(color: Colors.white),
                     ),
                   ),
                   StatusBadge(app.trStatus(booking['status']), tone: statusTone(booking['status']), dot: true),
                 ],
               ),
-              const SizedBox(height: 8),
-              InfoRow(tr('Service Date'), '${booking['origin_service_date'] ?? ''}'),
-              InfoRow(tr('Total Paid'), formatMoney(booking['total'], currency)),
+              const SizedBox(height: 16),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (final (label, value) in [
+                    (tr('Service Date'), friendlyDate(context, '${booking['origin_service_date'] ?? ''}')),
+                    (tr('Total Paid'), formatMoney(booking['total'], currency)),
+                  ])
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(label, style: text.labelSmall!.copyWith(color: const Color(0xFFCBD5E1))),
+                          Text(value, style: text.titleMedium!.copyWith(color: Colors.white)),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
             ],
           ),
         ),
@@ -172,25 +191,44 @@ class _BookingScreenState extends State<BookingScreen> with AppAccess {
   Widget _ticket(Json ticket) {
     final text = Theme.of(context).textTheme;
     final snap = snapshotOf(ticket);
-    return Section(
+    Widget stop(Object? code, Object? time, {bool end = false}) => Flexible(
       child: Column(
+        crossAxisAlignment: end ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+        children: [
+          Text('$code', style: text.titleLarge),
+          Text(friendlyTime(context, time), textAlign: end ? TextAlign.right : null, style: text.labelSmall),
+        ],
+      ),
+    );
+    return TicketCard(
+      top: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Expanded(child: Text('${ticket['serial']}', style: text.labelMedium)),
+              Expanded(
+                child: Text('${ticket['serial']}', style: text.labelSmall!.copyWith(color: context.colors.mutedText)),
+              ),
               StatusBadge(app.trStatus(ticket['status']), tone: statusTone(ticket['status']), dot: true),
             ],
           ),
-          const SizedBox(height: 8),
-          Text('${snap['traveler_name']} · ${tr('Seat')} ${snap['seat_label']}', style: text.titleMedium),
-          Text(
-            '${snap['from_station_code']} (${snap['departure_local']}) → '
-            '${snap['to_station_code']} (${snap['arrival_local']})',
-            style: text.bodySmall,
+          const SizedBox(height: 10),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              stop(snap['from_station_code'], snap['departure_local']),
+              const SizedBox(width: 90, child: RouteLine()),
+              stop(snap['to_station_code'], snap['arrival_local'], end: true),
+            ],
           ),
+        ],
+      ),
+      bottom: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('${snap['traveler_name']} · ${tr('Seat')} ${snap['seat_label']}', style: text.titleMedium),
           Text('${tr('Pickup')}: ${snap['from_boarding_address'] ?? ''}', style: text.bodySmall),
-          const SizedBox(height: 12),
+          const SizedBox(height: 14),
           Wrap(
             spacing: 8,
             runSpacing: 8,

@@ -43,7 +43,9 @@ class _TripsScreenState extends State<TripsScreen> with AppAccess {
 
   void _open(String pnr, [Json? booking]) => Navigator.push(
     context,
-    MaterialPageRoute<void>(builder: (_) => BookingScreen(pnr: pnr, booking: booking)),
+    MaterialPageRoute<void>(
+      builder: (_) => BookingScreen(pnr: pnr, booking: booking),
+    ),
   );
 
   @override
@@ -86,26 +88,29 @@ class _TripsScreenState extends State<TripsScreen> with AppAccess {
                   )
                 : Column(
                     children: [
-                      for (final b in _bookings!)
+                      for (final (i, b) in _bookings!.indexed)
                         Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
+                          padding: EdgeInsets.only(top: i == 0 ? 0 : 10),
                           child: ChoiceCard(
                             selected: false,
                             onTap: () => _open('${b['pnr']}'),
                             child: Row(
                               children: [
+                                const IconTile(Icons.confirmation_number_rounded),
+                                const SizedBox(width: 12),
                                 Expanded(
                                   child: Column(
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
+                                      Text('${b['pnr']}', style: text.titleMedium),
                                       Text(
-                                        '${b['pnr']}',
-                                        style: text.titleMedium!.copyWith(color: context.colors.primary),
+                                        friendlyDate(context, '${b['origin_service_date'] ?? ''}'),
+                                        style: text.bodySmall,
                                       ),
-                                      Text('${b['origin_service_date'] ?? ''}', style: text.bodySmall),
                                     ],
                                   ),
                                 ),
+                                const SizedBox(width: 8),
                                 Column(
                                   crossAxisAlignment: CrossAxisAlignment.end,
                                   children: [

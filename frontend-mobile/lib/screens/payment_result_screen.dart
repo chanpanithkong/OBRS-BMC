@@ -25,10 +25,7 @@ final _texts = {
     tx('Your ticket was changed'),
     tx('Your new ticket is ready. The old one no longer works.'),
   ),
-  PaymentOutcome.failed: (
-    tx('The payment did not go through'),
-    tx('You can try again while your seats are held.'),
-  ),
+  PaymentOutcome.failed: (tx('The payment did not go through'), tx('You can try again while your seats are held.')),
   PaymentOutcome.review: (
     tx('Your payment needs a check'),
     tx('We received your money, but the booking could not be completed. Our staff will refund you or rebook you.'),
@@ -180,20 +177,24 @@ class _PaymentResultScreenState extends State<PaymentResultScreen> with AppAcces
                 children: [
                   const SizedBox(height: 12),
                   if (_outcome == PaymentOutcome.waiting)
-                    const SizedBox.square(dimension: 44, child: CircularProgressIndicator())
+                    const SizedBox.square(
+                      dimension: 64,
+                      child: CircularProgressIndicator(strokeWidth: 5, strokeCap: StrokeCap.round),
+                    )
                   else
-                    Icon(
+                    IconTile(
                       good
-                          ? Icons.check_circle
+                          ? Icons.check_rounded
                           : open
-                          ? Icons.schedule
-                          : Icons.error_outline,
-                      size: 52,
-                      color: good
-                          ? p.success
+                          ? Icons.schedule_rounded
+                          : Icons.priority_high_rounded,
+                      tone: good
+                          ? Tone.success
                           : _outcome == PaymentOutcome.failed
-                          ? p.danger
-                          : p.warning,
+                          ? Tone.danger
+                          : Tone.warning,
+                      size: 84,
+                      round: true,
                     ),
                   const SizedBox(height: 14),
                   Text(tr(title), textAlign: TextAlign.center, style: text.titleLarge),

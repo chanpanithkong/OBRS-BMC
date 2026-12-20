@@ -17,6 +17,8 @@ import 'package:obrs_mobile/screens/pay_screen.dart';
 import 'package:obrs_mobile/screens/payment_result_screen.dart';
 import 'package:obrs_mobile/screens/search_screen.dart';
 import 'package:obrs_mobile/screens/seats_screen.dart';
+import 'package:obrs_mobile/screens/ticket_screen.dart';
+import 'package:obrs_mobile/widgets/ticket_shape.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 final booking = <String, dynamic>{
@@ -244,6 +246,84 @@ void main() {
     expect(app.lastBooking, isNotNull);
     await app.signOut();
     expect(app.lastBooking, isNull);
+  });
+
+  testWidgets('bus cards, seats and tickets fit a small phone with large text', (tester) async {
+    final bus = {
+      'trip_id': 't',
+      'from_call_id': 'a',
+      'to_call_id': 'b',
+      'service_code': 'EXPRESS-1221',
+      'route_name': 'Phnom Penh → Battambang → Siem Reap Express',
+      'pickup_local_date': '2099-01-01',
+      'arrival_local_date': '2099-01-02',
+      'boarding_local_time': '22:00',
+      'revised_boarding_local_time': '23:30',
+      'arrival_local_time': '05:30',
+      'duration_minutes': 405,
+      'from_station_code': 'PNHX',
+      'to_station_code': 'SRPX',
+      'from_boarding_address': 'Gate A, #88 Sisowath Quay, Daun Penh, Phnom Penh',
+      'available_seats': 10,
+      'total_seats': 40,
+      'starting_fare': '112.00',
+    };
+    final cells = [
+      for (var i = 1; i <= 5; i++)
+        {
+          'kind': i == 3 ? 'aisle' : 'seat',
+          'row_no': 1,
+          'col_no': i,
+          'seat_id': 's$i',
+          'seat_label': '10$i',
+          'seat_class': 'SLEEPER',
+          'state': i == 4 ? 'sold' : 'free',
+          'selectable': i != 4,
+          'fare': '112.00',
+        },
+    ];
+    answer = (r) => r.url.path.endsWith('/trips/search')
+        ? {
+            'items': [bus],
+          }
+        : r.url.path.endsWith('/availability')
+        ? {
+            'seat_grid': cells,
+            'seat_list': cells,
+            'fares': {'SLEEPER': '112.00'},
+          }
+        : common(r);
+    app.saveLastBooking(booking);
+    final request = SearchRequest(origin: 'PP', destination: 'SR', date: '2099-01-01', returnDate: '2099-01-02');
+    for (final lang in AppLang.values) {
+      app.lang = lang;
+      tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+      addTearDown(tester.platformDispatcher.clearAllTestValues);
+      for (final page in [
+        SearchScreen(key: ValueKey(lang), request: request),
+        SeatsScreen(key: ValueKey(lang), trip: TripChoice.fromSearch(bus), travelers: 1),
+        BookingScreen(key: ValueKey(lang), pnr: 'ABC123', booking: booking),
+        TicketScreen(key: ValueKey(lang), pnr: 'ABC123'),
+      ]) {
+        await show(tester, page);
+        tester.view.physicalSize = const Size(320, 640);
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(tester.takeException(), isNull, reason: '$lang ${page.runtimeType}');
+        if (page is SearchScreen) expect(find.text('23:30'), findsWidgets);
+        if (page is SeatsScreen) expect(find.byKey(const ValueKey('seat-101')), findsOneWidget);
+      }
+    }
+  });
+
+  testWidgets('a page sits in the middle of a wide screen', (tester) async {
+    answer = common;
+    await show(tester, BookingScreen(pnr: 'ABC123', booking: booking));
+    tester.view.physicalSize = const Size(1200, 900);
+    await tester.pump();
+    final card = tester.getRect(find.byType(TicketCard).first);
+    expect(card.center.dx, 600);
+    expect(card.width, lessThan(641));
   });
 
   testWidgets('all five tabs open, in every language and on a small phone with large text', (tester) async {

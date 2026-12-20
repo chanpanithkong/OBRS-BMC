@@ -134,20 +134,11 @@ class _ContactCodeState extends State<ContactCode> with AppAccess {
         ),
       );
     }
-    final p = context.colors;
-    final text = Theme.of(context).textTheme;
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: p.muted.withValues(alpha: 0.4),
-        border: Border.all(color: p.border),
-        borderRadius: BorderRadius.circular(14),
-      ),
+    return Section(
+      title: tr('Confirm Your Contact'),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(tr('Confirm Your Contact'), style: text.titleSmall),
-          const SizedBox(height: 10),
           Segmented(
             value: _channel,
             options: [('email', tr('Email')), ('sms', tr('Phone'))],

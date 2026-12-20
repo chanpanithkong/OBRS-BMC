@@ -6,20 +6,15 @@ import '../core/format.dart';
 import '../core/theme.dart';
 import '../models/booking_flow.dart';
 import '../widgets/page_frame.dart';
+import '../widgets/ticket_shape.dart';
 import '../widgets/ui.dart';
 import 'price_screen.dart';
 
-final _stateNames = {
-  'free': tx('Free'),
-  'held': tx('Held'),
-  'sold': tx('Sold'),
-  'blocked': tx('Blocked'),
-};
+final _stateNames = {'free': tx('Free'), 'held': tx('Held'), 'sold': tx('Sold'), 'blocked': tx('Blocked')};
 
 Tone _stateTone(Object? state) => switch (state) {
   'free' => Tone.success,
   'held' => Tone.warning,
-  'sold' => Tone.danger,
   _ => Tone.neutral,
 };
 
@@ -129,7 +124,6 @@ class _SeatsScreenState extends State<SeatsScreen> with AppAccess {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.colors;
     final text = Theme.of(context).textTheme;
     final trip = widget.trip;
     final data = _availability;
@@ -173,25 +167,7 @@ class _SeatsScreenState extends State<SeatsScreen> with AppAccess {
         ],
       ),
       children: [
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: p.accent.withValues(alpha: 0.5),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: p.primary.withValues(alpha: 0.2)),
-          ),
-          child: Wrap(
-            spacing: 10,
-            runSpacing: 6,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              StatusBadge(trip.serviceCode, tone: Tone.primary),
-              Text('${trip.origin} → ${trip.destination}', style: text.titleSmall),
-              Text(trip.date, style: text.bodySmall),
-            ],
-          ),
-        ),
+        TripHeader(trip: trip),
         if (_failed)
           Notice(
             tr('The seats could not be loaded. Go back and choose the bus again.'),
@@ -205,21 +181,14 @@ class _SeatsScreenState extends State<SeatsScreen> with AppAccess {
             options: [(false, tr('Seat Map')), (true, tr('Seat List'))],
             onChanged: (v) => setState(() => _asList = v),
           ),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              StatusBadge(tr('Free'), tone: Tone.success, dot: true),
-              StatusBadge(tr('Selected'), tone: Tone.primary, dot: true),
-              StatusBadge(tr('Held'), tone: Tone.warning, dot: true),
-              StatusBadge(tr('Sold'), tone: Tone.danger, dot: true),
-              StatusBadge(tr('Blocked'), dot: true),
-            ],
-          ),
           if (fares.isNotEmpty)
-            Text(
-              fares.entries.map((e) => '${tr(seatClassName(e.key))}: ${formatMoney(e.value, currency)}').join('   '),
-              style: text.titleSmall,
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final e in fares.entries)
+                  StatusBadge('${tr(seatClassName(e.key))} · ${formatMoney(e.value, currency)}', tone: Tone.primary),
+              ],
             ),
           if (_asList) _list(seats, currency) else _map(jsonList(data['seat_grid']), fares, currency),
         ],
@@ -242,104 +211,122 @@ class _SeatsScreenState extends State<SeatsScreen> with AppAccess {
       columns = columns < toNumber(cell['col_no']) ? toNumber(cell['col_no']).round() : columns;
     }
 
+    // Free but without a price cannot be bought
+    String lookOf(Json cell) => _chosen.contains('${cell['seat_id']}')
+        ? 'selected'
+        : cell['selectable'] == true
+        ? 'free'
+        : cell['state'] == 'free'
+        ? 'blocked'
+        : '${cell['state']}';
+
     Widget seat(Json cell) {
       if (cell['kind'] != 'seat') {
         return SizedBox(
-          height: 46,
+          height: 50,
           child: cell['kind'] == 'driver'
               ? Center(
                   child: Tooltip(
                     message: tr('Driver'),
-                    child: Icon(Icons.trip_origin, color: p.mutedText, semanticLabel: tr('Driver')),
+                    child: Icon(Icons.trip_origin_rounded, size: 28, color: p.mutedText, semanticLabel: tr('Driver')),
                   ),
                 )
               : null,
         );
       }
-      final id = '${cell['seat_id']}';
-      final chosen = _chosen.contains(id);
+      final look = lookOf(cell);
       final free = cell['selectable'] == true;
-      // Free but without a price cannot be bought
-      final tone = free ? Tone.success : (cell['state'] == 'free' ? Tone.neutral : _stateTone(cell['state']));
       final seatClass = '${cell['seat_class']}';
-      final fg = chosen ? Colors.white : p.fg(tone);
       return Semantics(
         button: true,
-        selected: chosen,
+        selected: look == 'selected',
         enabled: free,
         label:
             '${tr('Seat')} ${cell['seat_label']}, ${tr(_stateNames[cell['state']] ?? '')}, '
             '${tr(seatClassName(seatClass))}${fares[seatClass] == null ? '' : ', ${formatMoney(fares[seatClass], currency)}'}',
         excludeSemantics: true,
-        child: Opacity(
-          opacity: free || chosen ? 1 : 0.55,
-          child: Material(
-            color: chosen ? p.primary : p.soft(tone),
-            shape: RoundedRectangleBorder(
-              side: BorderSide(color: chosen ? p.primary : fg.withValues(alpha: 0.35)),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              key: ValueKey('seat-${cell['seat_label']}'),
-              onTap: free ? () => _toggle(cell) : null,
-              child: SizedBox(
-                height: 46,
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Text('${cell['seat_label']}', style: text.labelMedium!.copyWith(color: fg, height: 1.2)),
-                      Text(
-                        seatClass.length > 3 ? seatClass.substring(0, 3) : seatClass,
-                        style: text.labelSmall!.copyWith(color: fg, fontSize: 9, height: 1.2),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
+        child: _SeatShape(
+          key: ValueKey('seat-${cell['seat_label']}'),
+          look: look,
+          label: '${cell['seat_label']}',
+          note: seatClass == 'STANDARD' ? null : seatClass,
+          onTap: free ? () => _toggle(cell) : null,
         ),
       );
     }
 
-    return Section(
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 340),
-          child: Column(
+    return SizedBox(
+      width: double.infinity,
+      child: Column(
+        children: [
+          Wrap(
+            spacing: 14,
+            runSpacing: 8,
+            alignment: WrapAlignment.center,
             children: [
-              for (final (i, key) in keys.indexed) ...[
-                if (twoDecks && (i == 0 || keys[i - 1].$1 != key.$1))
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: Text('${tr('Deck')} ${key.$1}', style: text.titleSmall),
-                  ),
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Row(
-                    children: [
-                      for (var col = 1; col <= columns; col++)
-                        Expanded(
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 4),
-                            child: switch (rows[key]!
-                                .where((c) => toNumber(c['col_no']).round() == col)
-                                .firstOrNull) {
-                              final Json cell => seat(cell),
-                              null => const SizedBox(height: 46),
-                            },
-                          ),
-                        ),
-                    ],
-                  ),
+              for (final look in ['free', 'selected', 'held', 'sold', 'blocked'])
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox(width: 22, child: _SeatShape(look: look, height: 22)),
+                    const SizedBox(width: 6),
+                    Text(
+                      look == 'selected' ? tr('Selected') : tr(_stateNames[look]!),
+                      style: text.labelSmall!.copyWith(color: p.mutedText),
+                    ),
+                  ],
                 ),
-              ],
             ],
           ),
-        ),
+          const SizedBox(height: 16),
+          // The bus from above: round at the front, with the windscreen
+          Container(
+            constraints: const BoxConstraints(maxWidth: 350),
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+            decoration: p.surface().copyWith(
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(64), bottom: Radius.circular(26)),
+            ),
+            child: Column(
+              children: [
+                Container(
+                  width: 150,
+                  height: 12,
+                  margin: const EdgeInsets.only(bottom: 14),
+                  decoration: BoxDecoration(
+                    color: p.muted,
+                    borderRadius: const BorderRadius.vertical(top: Radius.circular(12), bottom: Radius.circular(4)),
+                  ),
+                ),
+                for (final (i, key) in keys.indexed) ...[
+                  if (twoDecks && (i == 0 || keys[i - 1].$1 != key.$1))
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 10),
+                      child: Text('${tr('Deck')} ${key.$1}', style: text.titleSmall),
+                    ),
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 9),
+                    child: Row(
+                      children: [
+                        for (var col = 1; col <= columns; col++)
+                          Expanded(
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 4),
+                              child: switch (rows[key]!
+                                  .where((c) => toNumber(c['col_no']).round() == col)
+                                  .firstOrNull) {
+                                final Json cell => seat(cell),
+                                null => const SizedBox(height: 50),
+                              },
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -388,6 +375,83 @@ class _SeatsScreenState extends State<SeatsScreen> with AppAccess {
             ),
           ),
       ],
+    );
+  }
+}
+
+/// One seat from above, with its backrest. Also used small, without a label, to explain the colours.
+class _SeatShape extends StatelessWidget {
+  const _SeatShape({super.key, required this.look, this.label, this.note, this.onTap, this.height = 50});
+
+  /// free, selected, held, sold or blocked.
+  final String look;
+  final String? label;
+  final String? note;
+  final VoidCallback? onTap;
+  final double height;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.colors;
+    final text = Theme.of(context).textTheme;
+    final (Color fill, Color fg, Color edge) = switch (look) {
+      'selected' => (Palette.brand, Colors.white, Palette.brand),
+      'free' => (p.successSoft, p.success, p.success.withValues(alpha: 0.45)),
+      'held' => (p.warningSoft, p.warning, p.warning.withValues(alpha: 0.35)),
+      'sold' => (p.border, p.mutedText, p.border),
+      _ => (p.card, p.mutedText, p.border),
+    };
+    final shape = RoundedRectangleBorder(
+      side: BorderSide(color: edge, width: 1.2),
+      borderRadius: BorderRadius.vertical(top: Radius.circular(height * 0.26), bottom: Radius.circular(height * 0.18)),
+    );
+    return Material(
+      color: fill,
+      shape: shape,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: SizedBox(
+          height: height,
+          child: label == null
+              ? (look == 'sold' ? Icon(Icons.close_rounded, size: 14, color: fg) : null)
+              : Column(
+                  children: [
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(3, 4, 3, 0),
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: look == 'sold'
+                              ? Icon(Icons.close_rounded, size: 18, color: fg)
+                              : Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(label!, style: text.titleSmall!.copyWith(color: fg, height: 1.15)),
+                                    if (note != null)
+                                      Text(
+                                        note!,
+                                        style: text.labelSmall!.copyWith(color: fg, fontSize: 9.5, height: 1.1),
+                                      ),
+                                  ],
+                                ),
+                        ),
+                      ),
+                    ),
+                    // The backrest
+                    Container(
+                      width: 22,
+                      height: 4,
+                      margin: const EdgeInsets.only(bottom: 5),
+                      decoration: BoxDecoration(
+                        color: fg.withValues(alpha: 0.35),
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ],
+                ),
+        ),
+      ),
     );
   }
 }

@@ -33,5 +33,8 @@
   "Write the reason": "សរសេរមូលហេតុ",
   "You can buy a ticket without an account.": "អ្នកអាចទិញសំបុត្រដោយមិនចាំបាច់មានគណនី។",
   "You have no bookings yet.": "អ្នកមិនទាន់មានការកក់ទេ។",
-  "Guest, without an account": "ភ្ញៀវ (គ្មានគណនី)"
+  "Guest, without an account": "ភ្ញៀវ (គ្មានគណនី)",
+  "Fewer travelers": "បន្ថយអ្នកដំណើរ",
+  "More travelers": "បន្ថែមអ្នកដំណើរ",
+  "Change search": "ប្តូរការស្វែងរក"
 }

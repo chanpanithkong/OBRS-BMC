@@ -264,7 +264,7 @@ class _ChangeScreenState extends State<ChangeScreen> with AppAccess {
                         label: [
                           (i['traveler'] as Json?)?['name_display'] ?? tr('Traveler'),
                           i['service_code'],
-                          i['service_date'],
+                          friendlyDate(context, '${i['service_date'] ?? ''}'),
                         ].nonNulls.join(' · '),
                       ),
                   ],
@@ -397,7 +397,7 @@ class _ChangeScreenState extends State<ChangeScreen> with AppAccess {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  '${d['departure_date']} · ${d['departure_time']} → ${d['arrival_time']}',
+                                  '${friendlyDate(context, '${d['departure_date']}')} · ${d['departure_time']} → ${d['arrival_time']}',
                                   style: text.titleSmall,
                                 ),
                                 Text(

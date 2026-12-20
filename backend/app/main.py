@@ -86,6 +86,8 @@ origins = [o.strip() for o in settings.CORS_ORIGINS.split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins or ["*"],
+    # `flutter run -d chrome` takes another port every time. Never in production.
+    allow_origin_regex=None if settings.ENVIRONMENT == "production" else r"http://(localhost|127\.0\.0\.1):\d+",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

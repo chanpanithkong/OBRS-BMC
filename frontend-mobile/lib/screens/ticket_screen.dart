@@ -7,6 +7,7 @@ import '../core/theme.dart';
 import '../models/booking_flow.dart';
 import '../widgets/page_frame.dart';
 import '../widgets/pdf_button.dart';
+import '../widgets/ticket_shape.dart';
 import '../widgets/ui.dart';
 
 /// The boarding pass. Without a booking code it shows the booking opened last,
@@ -127,7 +128,7 @@ class _BoardingPass extends StatelessWidget {
           Text(
             '${name ?? ''}',
             textAlign: align == CrossAxisAlignment.end ? TextAlign.right : TextAlign.left,
-            style: text.labelSmall!.copyWith(color: Colors.white),
+            style: text.labelSmall!.copyWith(color: const Color(0xFFCBD5E1)),
           ),
         ],
       ),
@@ -135,7 +136,11 @@ class _BoardingPass extends StatelessWidget {
     Widget fact(String label, Object? value, {Color? color}) => Expanded(
       child: Column(
         children: [
-          Text(label, textAlign: TextAlign.center, style: text.labelSmall!.copyWith(color: p.mutedText)),
+          Text(
+            label,
+            textAlign: TextAlign.center,
+            style: text.labelSmall!.copyWith(color: p.mutedText),
+          ),
           FittedBox(
             fit: BoxFit.scaleDown,
             child: Text('${value ?? '—'}', style: text.titleMedium!.copyWith(color: color)),
@@ -144,103 +149,90 @@ class _BoardingPass extends StatelessWidget {
       ),
     );
 
-    return Container(
-      clipBehavior: Clip.antiAlias,
-      decoration: BoxDecoration(
-        color: p.card,
-        border: Border.all(color: p.border),
-        borderRadius: BorderRadius.circular(22),
-      ),
-      child: Column(
+    return TicketCard(
+      topGradient: Palette.night,
+      padding: const EdgeInsets.all(20),
+      top: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Container(
-            width: double.infinity,
-            color: const Color(0xFF2563EB),
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
+          Row(
+            children: [
+              const BrandMark(size: 30),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
                   '${snap['operator_name'] ?? app.tr('ICT BMC Express')}',
-                  style: text.labelMedium!.copyWith(color: Colors.white),
+                  style: text.labelLarge!.copyWith(color: Colors.white),
                 ),
-                const SizedBox(height: 10),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    place(snap['from_station_code'], snap['from_station_name'], CrossAxisAlignment.start),
-                    const Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                      child: Icon(Icons.arrow_forward, color: Colors.white),
-                    ),
-                    place(snap['to_station_code'], snap['to_station_name'], CrossAxisAlignment.end),
-                  ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              place(snap['from_station_code'], snap['from_station_name'], CrossAxisAlignment.start),
+              SizedBox(
+                width: 92,
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: RouteLine(color: Palette.glow, lineColor: Colors.white.withValues(alpha: 0.28)),
                 ),
+              ),
+              place(snap['to_station_code'], snap['to_station_name'], CrossAxisAlignment.end),
+            ],
+          ),
+        ],
+      ),
+      bottom: Column(
+        children: [
+          // White in the dark theme too: scanners need dark squares on a light ground
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(20)),
+            child: credential.isEmpty
+                ? const SizedBox.square(dimension: 220)
+                : QrImageView(
+                    data: credential,
+                    size: 220,
+                    padding: EdgeInsets.zero,
+                    semanticsLabel: app.tr('Show this QR code when you board'),
+                  ),
+          ),
+          const SizedBox(height: 10),
+          Text('${ticket['serial']}', style: text.labelMedium!.copyWith(color: p.mutedText)),
+          const SizedBox(height: 6),
+          StatusBadge(app.trStatus(ticket['status']), tone: statusTone(ticket['status']), dot: true),
+          const SizedBox(height: 16),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(color: p.muted, borderRadius: BorderRadius.circular(16)),
+            child: Row(
+              children: [
+                fact(app.tr('PNR'), snap['pnr']),
+                fact(app.tr('Seat'), snap['seat_label'], color: p.primary),
+                fact(app.tr('Service'), snap['service_code']),
               ],
             ),
           ),
-          Padding(
-            padding: const EdgeInsets.all(18),
-            child: Column(
-              children: [
-                // White in the dark theme too: scanners need dark squares on a light ground
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    border: Border.all(color: p.border),
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: credential.isEmpty
-                      ? const SizedBox.square(dimension: 220)
-                      : QrImageView(
-                          data: credential,
-                          size: 220,
-                          padding: EdgeInsets.zero,
-                          semanticsLabel: app.tr('Show this QR code when you board'),
-                        ),
+          const SizedBox(height: 10),
+          InfoRow(app.tr('Traveler'), '${snap['traveler_name'] ?? ''}'),
+          InfoRow(app.tr('Departure (Local)'), friendlyTime(context, snap['departure_local'])),
+          InfoRow(app.tr('Arrival (Local)'), friendlyTime(context, snap['arrival_local'])),
+          InfoRow(app.tr('Pickup Address'), '${snap['from_boarding_address'] ?? ''}'),
+          const SizedBox(height: 8),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(Icons.verified_user_outlined, size: 15, color: p.success),
+              const SizedBox(width: 5),
+              Flexible(
+                child: Text(
+                  app.tr('No personal data in the QR code'),
+                  style: text.labelSmall!.copyWith(color: p.success),
                 ),
-                const SizedBox(height: 10),
-                Text('${ticket['serial']}', style: text.labelMedium!.copyWith(color: p.mutedText)),
-                const SizedBox(height: 6),
-                StatusBadge(app.trStatus(ticket['status']), tone: statusTone(ticket['status']), dot: true),
-                const SizedBox(height: 16),
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: p.muted.withValues(alpha: 0.5),
-                    border: Border.all(color: p.border),
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Row(
-                    children: [
-                      fact(app.tr('PNR'), snap['pnr']),
-                      fact(app.tr('Seat'), snap['seat_label'], color: p.primary),
-                      fact(app.tr('Service'), snap['service_code']),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 10),
-                InfoRow(app.tr('Traveler'), '${snap['traveler_name'] ?? ''}'),
-                InfoRow(app.tr('Departure (Local)'), '${snap['departure_local'] ?? ''}'),
-                InfoRow(app.tr('Arrival (Local)'), '${snap['arrival_local'] ?? ''}'),
-                InfoRow(app.tr('Pickup Address'), '${snap['from_boarding_address'] ?? ''}'),
-                const SizedBox(height: 8),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(Icons.verified_user_outlined, size: 15, color: p.success),
-                    const SizedBox(width: 5),
-                    Flexible(
-                      child: Text(
-                        app.tr('No personal data in the QR code'),
-                        style: text.labelSmall!.copyWith(color: p.success),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
         ],
       ),

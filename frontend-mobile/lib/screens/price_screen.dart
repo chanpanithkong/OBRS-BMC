@@ -7,6 +7,7 @@ import '../core/theme.dart';
 import '../models/booking_flow.dart';
 import '../widgets/contact_code.dart';
 import '../widgets/page_frame.dart';
+import '../widgets/ticket_shape.dart';
 import '../widgets/ui.dart';
 import 'pay_screen.dart';
 
@@ -152,7 +153,7 @@ class _PriceScreenState extends State<PriceScreen> with AppAccess {
                   ),
                 AppButton(
                   label: _holding ? tr('Holding seats...') : tr('Hold Seats & Continue'),
-                  icon: Icons.arrow_forward,
+                  icon: Icons.arrow_forward_rounded,
                   busy: _holding,
                   onPressed: ready && !_loading ? _holdAndContinue : null,
                 ),
@@ -166,37 +167,9 @@ class _PriceScreenState extends State<PriceScreen> with AppAccess {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               for (final (i, leg) in _legs.indexed)
-                Container(
-                  width: double.infinity,
-                  margin: const EdgeInsets.only(bottom: 12),
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: p.muted.withValues(alpha: 0.4),
-                    border: Border.all(color: p.border),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 4,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          StatusBadge(leg.trip.serviceCode, tone: Tone.primary),
-                          Text('${leg.trip.origin} → ${leg.trip.destination}', style: text.titleSmall),
-                          if (roundTrip) Text(direction(i), style: text.bodySmall),
-                          Text(leg.trip.date, style: text.bodySmall),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        '${tr('Seats')}: ${leg.seats.map((s) => s.label).join(', ')} '
-                        '(${leg.seats.length} ${tr('Traveler(s)')})',
-                        style: text.bodySmall,
-                      ),
-                    ],
-                  ),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 14),
+                  child: TripHeader(trip: leg.trip, direction: roundTrip ? direction(i) : null, seats: leg.seats),
                 ),
               Row(
                 crossAxisAlignment: CrossAxisAlignment.end,
@@ -302,9 +275,7 @@ class _PriceScreenState extends State<PriceScreen> with AppAccess {
         ),
         const SizedBox(height: 14),
         Notice(
-          tr(
-            'You can cancel up to 60 minutes before boarding. \$2.00 per seat and the booking fee are not refunded.',
-          ),
+          tr('You can cancel up to 60 minutes before boarding. \$2.00 per seat and the booking fee are not refunded.'),
           title: '${tr('This price is valid until')}: ${formatClock('${quote['expires_at']}', app.zone)}',
           tone: Tone.info,
           icon: Icons.schedule,

@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/app_state.dart';
 import '../core/format.dart';
+import '../core/theme.dart';
 import '../models/booking_flow.dart';
 import 'ui.dart';
 
@@ -49,6 +50,7 @@ class _SearchFormState extends State<SearchForm> with AppAccess {
   @override
   Widget build(BuildContext context) {
     final roundTrip = _returnDate.isNotEmpty;
+    final p = context.colors;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -58,36 +60,47 @@ class _SearchFormState extends State<SearchForm> with AppAccess {
           onChanged: (v) => setState(() => _returnDate = v ? (roundTrip ? _returnDate : addDays(_date, 2)) : ''),
         ),
         const SizedBox(height: 14),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
+        Stack(
+          alignment: Alignment.centerRight,
           children: [
-            Expanded(
+            Material(
+              color: p.muted,
+              borderRadius: BorderRadius.circular(16),
+              clipBehavior: Clip.antiAlias,
               child: Column(
                 children: [
-                  SelectField(
-                    label: tr('Departing From'),
-                    icon: Icons.near_me_outlined,
-                    value: _origin,
-                    choices: _stations,
-                    onChanged: (v) => setState(() => _origin = v),
-                  ),
-                  const SizedBox(height: 12),
-                  SelectField(
-                    label: tr('Going To'),
-                    icon: Icons.place_outlined,
-                    value: _destination,
-                    choices: _stations,
-                    onChanged: (v) => setState(() => _destination = v),
-                  ),
+                  for (final (i, (label, icon, value, pick)) in [
+                    (tr('Departing From'), Icons.trip_origin_rounded, _origin, (String v) => _origin = v),
+                    (tr('Going To'), Icons.location_on_rounded, _destination, (String v) => _destination = v),
+                  ].indexed) ...[
+                    if (i > 0) const Divider(indent: 46, endIndent: 64),
+                    Padding(
+                      padding: const EdgeInsets.only(right: 52),
+                      child: SelectField(
+                        label: label,
+                        icon: icon,
+                        value: value,
+                        choices: _stations,
+                        flat: true,
+                        onChanged: (v) => setState(() => pick(v)),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
-            const SizedBox(width: 8),
             Padding(
-              padding: const EdgeInsets.only(bottom: 34),
-              child: IconButton.outlined(
+              padding: const EdgeInsets.only(right: 10),
+              child: IconButton(
                 tooltip: tr('Swap stations'),
-                icon: const Icon(Icons.swap_vert),
+                style: IconButton.styleFrom(
+                  fixedSize: const Size.square(46),
+                  backgroundColor: p.card,
+                  foregroundColor: p.primary,
+                  shadowColor: const Color(0x3310172A),
+                  elevation: 3,
+                ),
+                icon: const Icon(Icons.swap_vert_rounded),
                 onPressed: () => setState(() {
                   final from = _origin;
                   _origin = _destination;
@@ -97,14 +110,13 @@ class _SearchFormState extends State<SearchForm> with AppAccess {
             ),
           ],
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 10),
         Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
           children: [
             Expanded(
               child: DateField(
                 label: tr('Departure Date'),
-                icon: Icons.calendar_month_outlined,
+                icon: Icons.calendar_month_rounded,
                 value: _date,
                 firstDate: localDate(),
                 onChanged: (v) => setState(() {
@@ -114,47 +126,78 @@ class _SearchFormState extends State<SearchForm> with AppAccess {
               ),
             ),
             if (roundTrip) ...[
-              const SizedBox(width: 12),
+              const SizedBox(width: 10),
               Expanded(
                 child: DateField(
                   label: tr('Return Date'),
-                  icon: Icons.calendar_month_outlined,
+                  icon: Icons.event_repeat_rounded,
                   value: _returnDate,
                   firstDate: _date,
                   onChanged: (v) => setState(() => _returnDate = v),
-                  onClear: () => setState(() => _returnDate = ''),
                 ),
               ),
             ],
           ],
         ),
-        const SizedBox(height: 12),
-        SelectField(
-          label: tr('Travelers'),
-          icon: Icons.group_outlined,
-          value: '$_travelers',
-          choices: [
-            for (final (i, label) in [
-              tr('1 Traveler'),
-              tr('2 Travelers'),
-              tr('3 Travelers'),
-              tr('4 Travelers'),
-              tr('5 Travelers'),
-            ].indexed)
-              (value: '${i + 1}', label: label),
-          ],
-          onChanged: (v) => setState(() => _travelers = int.parse(v)),
-        ),
+        const SizedBox(height: 10),
+        _TravelerCount(value: _travelers, onChanged: (v) => setState(() => _travelers = v)),
         const SizedBox(height: 16),
         AppButton(
           label: widget.busy ? tr('Searching...') : tr('Search Buses'),
-          icon: Icons.search,
-          kind: ButtonKind.brand,
+          icon: Icons.search_rounded,
           wide: true,
           busy: widget.busy,
           onPressed: _submit,
         ),
       ],
+    );
+  }
+}
+
+/// One to five travelers, with a minus and a plus button.
+class _TravelerCount extends StatelessWidget {
+  const _TravelerCount({required this.value, required this.onChanged});
+
+  final int value;
+  final ValueChanged<int> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.colors;
+    final text = Theme.of(context).textTheme;
+    Widget button(IconData icon, String label, int next) => IconButton(
+      tooltip: label,
+      style: IconButton.styleFrom(
+        fixedSize: const Size.square(42),
+        backgroundColor: p.card,
+        foregroundColor: p.primary,
+        disabledForegroundColor: p.mutedText.withValues(alpha: 0.5),
+      ),
+      icon: Icon(icon, size: 20),
+      onPressed: next < 1 || next > 5 ? null : () => onChanged(next),
+    );
+    return Container(
+      constraints: const BoxConstraints(minHeight: 62),
+      padding: const EdgeInsets.fromLTRB(14, 6, 8, 6),
+      decoration: BoxDecoration(color: p.muted, borderRadius: BorderRadius.circular(16)),
+      child: Row(
+        children: [
+          Icon(Icons.group_rounded, size: 20, color: p.primary),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(context.tr('Travelers'), style: text.labelMedium!.copyWith(color: p.mutedText)),
+          ),
+          button(Icons.remove_rounded, context.tr('Fewer travelers'), value - 1),
+          SizedBox(
+            width: 34,
+            child: Semantics(
+              liveRegion: true,
+              child: Text('$value', textAlign: TextAlign.center, style: text.titleMedium),
+            ),
+          ),
+          button(Icons.add_rounded, context.tr('More travelers'), value + 1),
+        ],
+      ),
     );
   }
 }

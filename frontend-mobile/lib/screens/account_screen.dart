@@ -31,11 +31,7 @@ class AppSettings extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           FieldLabel(app.tr('Language')),
-          Segmented(
-            value: app.lang,
-            options: [for (final l in AppLang.values) (l, l.label)],
-            onChanged: app.setLang,
-          ),
+          Segmented(value: app.lang, options: [for (final l in AppLang.values) (l, l.label)], onChanged: app.setLang),
           const SizedBox(height: 14),
           FieldLabel(app.tr('Appearance')),
           Segmented(
@@ -86,7 +82,9 @@ class _AccountState extends State<_Account> with AppAccess {
   Future<void> _load() async {
     try {
       final sessions = await api.get('/auth/sessions');
-      final preferences = app.isPassenger ? await api.get('/preferences', query: {'page_size': '20'}) : const <String, dynamic>{};
+      final preferences = app.isPassenger
+          ? await api.get('/preferences', query: {'page_size': '20'})
+          : const <String, dynamic>{};
       if (!mounted) return;
       setState(() {
         _sessions = jsonList(sessions['items']).where((s) => s['revoked_at'] == null).toList();
@@ -115,10 +113,7 @@ class _AccountState extends State<_Account> with AppAccess {
     });
     ({Tone tone, String text}) message;
     try {
-      await api.post('/auth/password', {
-        'current_password': _oldPassword.text,
-        'new_password': _newPassword.text,
-      });
+      await api.post('/auth/password', {'current_password': _oldPassword.text, 'new_password': _newPassword.text});
       _oldPassword.clear();
       _newPassword.clear();
       message = (tone: Tone.success, text: tr('Password updated successfully'));
@@ -150,7 +145,6 @@ class _AccountState extends State<_Account> with AppAccess {
   @override
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
-    final p = context.colors;
     final user = app.user ?? const {};
     final name = '${user['full_name'] ?? user['email'] ?? ''}';
     final length = _newPassword.text.length;
@@ -159,28 +153,35 @@ class _AccountState extends State<_Account> with AppAccess {
       onRefresh: _load,
       children: [
         if (_problem.isNotEmpty) Notice(_problem),
-        Section(
+        Container(
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(gradient: Palette.night, borderRadius: BorderRadius.circular(24)),
           child: Row(
             children: [
               Container(
-                width: 54,
-                height: 54,
+                width: 60,
+                height: 60,
                 alignment: Alignment.center,
-                decoration: BoxDecoration(color: p.primary, borderRadius: BorderRadius.circular(16)),
-                child: Text(
-                  name.isEmpty ? '?' : name.characters.first.toUpperCase(),
-                  style: text.headlineSmall!.copyWith(color: Colors.white),
+                decoration: const BoxDecoration(color: Palette.brand, shape: BoxShape.circle),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    name.isEmpty ? '?' : name.characters.first.toUpperCase(),
+                    style: text.headlineSmall!.copyWith(color: Colors.white),
+                  ),
                 ),
               ),
-              const SizedBox(width: 14),
+              const SizedBox(width: 16),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(name, style: text.titleMedium),
-                    if (user['email'] != null && user['email'] != name)
-                      Text('${user['email']}', style: text.bodySmall),
-                    if (!app.isPassenger) Text(tr('Guest, without an account'), style: text.bodySmall),
+                    Text(name, style: text.titleLarge!.copyWith(color: Colors.white)),
+                    for (final line in [
+                      if (user['email'] != null && user['email'] != name) '${user['email']}',
+                      if (!app.isPassenger) tr('Guest, without an account'),
+                    ])
+                      Text(line, style: text.bodySmall!.copyWith(color: const Color(0xFFCBD5E1))),
                   ],
                 ),
               ),
@@ -263,8 +264,8 @@ class _AccountState extends State<_Account> with AppAccess {
                     padding: const EdgeInsets.symmetric(vertical: 6),
                     child: Row(
                       children: [
-                        Icon(Icons.devices_outlined, size: 20, color: p.mutedText),
-                        const SizedBox(width: 10),
+                        const IconTile(Icons.devices_rounded, tone: Tone.neutral),
+                        const SizedBox(width: 12),
                         Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
@@ -296,7 +297,13 @@ class _AccountState extends State<_Account> with AppAccess {
               ],
             ),
           ),
-        AppButton(label: tr('Sign Out'), icon: Icons.logout, kind: ButtonKind.outline, wide: true, onPressed: _signOut),
+        AppButton(
+          label: tr('Sign Out'),
+          icon: Icons.logout_rounded,
+          kind: ButtonKind.outline,
+          wide: true,
+          onPressed: _signOut,
+        ),
       ],
     );
   }
