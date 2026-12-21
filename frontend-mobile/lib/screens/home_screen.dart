@@ -119,7 +119,6 @@ class _HomeScreenState extends State<HomeScreen> with AppAccess {
 
   @override
   Widget build(BuildContext context) {
-    final text = Theme.of(context).textTheme;
     final store = _storefront;
     final deals = jsonList(store?['flash_deals']);
     final places = jsonList(store?['trending_destinations']);
@@ -141,13 +140,18 @@ class _HomeScreenState extends State<HomeScreen> with AppAccess {
         else if (store == null)
           const LoadingCards(height: 160),
         if (deals.isNotEmpty) ...[
-          _Heading(tr('Flash Sale'), tr('Limited promotional fares on daily express departures.')),
+          _Heading(
+            tr('Flash Sale'),
+            tr('Limited promotional fares on daily express departures.'),
+            icon: Icons.local_fire_department_rounded,
+          ),
           _Carousel([for (final deal in deals) _deal(deal, rate)]),
         ],
         if (places.isNotEmpty) ...[
           _Heading(
             tr('Explore Trending Places'),
             tr('Click any destination to view live departures and available seats.'),
+            icon: Icons.explore_rounded,
           ),
           _Carousel([for (final place in places) _destination(place)]),
         ],
@@ -162,57 +166,29 @@ class _HomeScreenState extends State<HomeScreen> with AppAccess {
                 type: MaterialType.transparency,
                 child: Column(
                   children: [
-                    for (final r in routes.where((r) => (r['is_cross_border'] == true) == crossBorder)) _route(r),
+                    for (final (i, r) in routes.where((r) => (r['is_cross_border'] == true) == crossBorder).indexed) ...[
+                      if (i > 0) const Divider(height: 1),
+                      _route(r),
+                    ],
                   ],
                 ),
               ),
             ),
-        Section(
+        _WhyTravelCard(
+          brand: tr('ICT BMC Express'),
           title: tr('Why Travel With Us'),
-          child: LayoutBuilder(
-            builder: (context, box) => Wrap(
-              spacing: 12,
-              runSpacing: 18,
-              children: [
-                for (final (icon, label) in _reasons)
-                  SizedBox(
-                    width: (box.maxWidth - 12) / 2,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        IconTile(icon),
-                        const SizedBox(height: 8),
-                        Text(tr(label), style: text.titleSmall),
-                      ],
-                    ),
-                  ),
-              ],
-            ),
-          ),
+          reasons: [for (final (icon, label) in _reasons) (icon, tr(label))],
         ),
-        if (operator['phone'] != null || operator['email'] != null)
-          Section(
-            title: tr('Contact Us'),
-            child: Material(
-              type: MaterialType.transparency,
-              child: Column(
-                children: [
-                  if (operator['phone'] != null)
-                    _contact(
-                      Icons.phone_rounded,
-                      '${operator['phone']}',
-                      Uri(scheme: 'tel', path: '${operator['phone']}'.replaceAll(RegExp(r'[^\d+]'), '')),
-                    ),
-                  if (operator['email'] != null)
-                    _contact(
-                      Icons.mail_rounded,
-                      '${operator['email']}',
-                      Uri(scheme: 'mailto', path: '${operator['email']}'),
-                    ),
-                ],
-              ),
-            ),
-          ),
+        _ContactCard(
+          title: tr('Contact Us'),
+          subtitle: tr('24/7 Customer Service'),
+          phone: operator['phone'] == null ? null : '${operator['phone']}',
+          email: operator['email'] == null ? null : '${operator['email']}',
+          telegramLabel: tr('Telegram'),
+          facebookLabel: tr('Facebook'),
+          telegramUrl: '${operator['telegram_url'] ?? 'https://t.me/ictbmcexpress'}',
+          facebookUrl: '${operator['facebook_url'] ?? 'https://facebook.com/ictbmcexpress'}',
+        ),
       ],
     );
   }
@@ -224,52 +200,101 @@ class _HomeScreenState extends State<HomeScreen> with AppAccess {
     final before = toNumber(deal['orig_usd']);
     final off = before > sale ? ((1 - sale / before) * 100).round() : 0;
     return Container(
-      width: 270,
+      width: 276,
       margin: const EdgeInsets.only(right: 14),
-      padding: const EdgeInsets.all(18),
       decoration: p.surface(),
+      clipBehavior: Clip.antiAlias,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  [
-                    if (deal['pickup_date'] != null) friendlyDate(context, '${deal['pickup_date']}'),
-                    '${deal['departure_local_time'] ?? ''}',
-                  ].join(' · '),
-                  style: text.labelMedium!.copyWith(color: p.mutedText),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            color: p.accent,
+            child: Row(
+              children: [
+                Icon(Icons.schedule_rounded, size: 15, color: p.primary),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    [
+                      if (deal['pickup_date'] != null) friendlyDate(context, '${deal['pickup_date']}'),
+                      '${deal['departure_local_time'] ?? ''}',
+                    ].join(' · '),
+                    overflow: TextOverflow.ellipsis,
+                    style: text.labelMedium!.copyWith(color: p.primary),
+                  ),
                 ),
+                if (off > 0) ...[
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                    decoration: BoxDecoration(color: Palette.brand, borderRadius: BorderRadius.circular(20)),
+                    child: Text('-$off%', style: text.labelSmall!.copyWith(color: Colors.white)),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '${_place(deal['origin_name'], deal['origin_name_km'])} → ${_place(deal['dest_name'], deal['dest_name_km'])}',
+                    style: text.titleMedium,
+                  ),
+                  if (deal['promo_code'] != null) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: p.muted,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: p.border),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.local_offer_outlined, size: 13, color: p.primary),
+                          const SizedBox(width: 5),
+                          Flexible(
+                            child: Text(
+                              '${tr('Promo Code')}: ${deal['promo_code']}',
+                              overflow: TextOverflow.ellipsis,
+                              style: text.labelSmall!.copyWith(color: p.text),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  // Gives way when the text turns out a little taller than measured (Khmer and ៛ use other fonts)
+                  const Expanded(child: SizedBox(height: 14)),
+                  Wrap(
+                    spacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(formatMoney(sale), style: text.headlineSmall!.copyWith(color: p.primary)),
+                      if (before > sale)
+                        Text(formatMoney(before), style: text.bodySmall!.copyWith(decoration: TextDecoration.lineThrough)),
+                      Text(formatMoney(sale * rate, 'KHR'), style: text.bodySmall),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  AppButton(
+                    label: tr('Book Now'),
+                    icon: Icons.arrow_forward_rounded,
+                    small: true,
+                    wide: true,
+                    onPressed: () => _openDeal(deal),
+                  ),
+                ],
               ),
-              if (off > 0)
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(color: Palette.brand, borderRadius: BorderRadius.circular(20)),
-                  child: Text('-$off%', style: text.labelMedium!.copyWith(color: Colors.white)),
-                ),
-            ],
+            ),
           ),
-          const SizedBox(height: 10),
-          Text(
-            '${_place(deal['origin_name'], deal['origin_name_km'])} → ${_place(deal['dest_name'], deal['dest_name_km'])}',
-            style: text.titleMedium,
-          ),
-          if (deal['promo_code'] != null) Text('${tr('Promo Code')}: ${deal['promo_code']}', style: text.bodySmall),
-          // Gives way when the text turns out a little taller than measured (Khmer and ៛ use other fonts)
-          const Expanded(child: SizedBox(height: 14)),
-          Wrap(
-            spacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Text(formatMoney(sale), style: text.headlineSmall!.copyWith(color: p.primary)),
-              if (before > sale)
-                Text(formatMoney(before), style: text.bodySmall!.copyWith(decoration: TextDecoration.lineThrough)),
-              Text(formatMoney(sale * rate, 'KHR'), style: text.bodySmall),
-            ],
-          ),
-          const SizedBox(height: 12),
-          AppButton(label: tr('Book Now'), small: true, wide: true, onPressed: () => _openDeal(deal)),
         ],
       ),
     );
@@ -282,7 +307,7 @@ class _HomeScreenState extends State<HomeScreen> with AppAccess {
     final base = media?.color ?? Palette.navy;
     final picture = media?.image;
     return Container(
-      width: 236,
+      width: 244,
       margin: const EdgeInsets.only(right: 14),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(24),
@@ -299,10 +324,11 @@ class _HomeScreenState extends State<HomeScreen> with AppAccess {
           gradient: LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
-            stops: const [0.15, 0.75],
+            stops: const [0.1, 0.55, 1.0],
             colors: [
-              Colors.transparent,
-              Colors.black.withValues(alpha: picture == null ? 0.25 : 0.82),
+              Colors.black.withValues(alpha: 0.12),
+              Colors.black.withValues(alpha: picture == null ? 0.18 : 0.42),
+              Colors.black.withValues(alpha: picture == null ? 0.55 : 0.88),
             ],
           ),
         ),
@@ -318,8 +344,9 @@ class _HomeScreenState extends State<HomeScreen> with AppAccess {
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
                     decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.45),
+                      color: Colors.black.withValues(alpha: 0.48),
                       borderRadius: BorderRadius.circular(20),
+                      border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
                     ),
                     child: Text(
                       tr(media?.tag ?? (dest['is_cross_border'] == true ? tx('Cross-Border') : tx('Popular Route'))),
@@ -327,12 +354,12 @@ class _HomeScreenState extends State<HomeScreen> with AppAccess {
                     ),
                   ),
                   // Gives way when the text turns out a little taller than measured (Khmer and ៛ use other fonts)
-                  const Expanded(child: SizedBox(height: 110)),
+                  const Expanded(child: SizedBox(height: 112)),
                   Text(
                     _place(dest['display_name'], dest['display_name_km']),
                     style: text.titleLarge!.copyWith(color: Colors.white),
                   ),
-                  const SizedBox(height: 2),
+                  const SizedBox(height: 3),
                   Text(
                     media == null ? '${dest['boarding_address'] ?? ''}' : tr(media.text),
                     style: text.bodySmall!.copyWith(color: const Color(0xFFE2E8F0)),
@@ -340,15 +367,38 @@ class _HomeScreenState extends State<HomeScreen> with AppAccess {
                   const SizedBox(height: 12),
                   Row(
                     children: [
-                      Expanded(
-                        child: Text(
-                          '${tr('From')} ${formatMoney(dest['from_usd'])}',
-                          style: text.titleSmall!.copyWith(color: Palette.glow),
+                      Flexible(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                          decoration: BoxDecoration(
+                            color: Palette.brand,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(
+                            '${tr('From')} ${formatMoney(dest['from_usd'])}',
+                            overflow: TextOverflow.ellipsis,
+                            style: text.labelSmall!.copyWith(color: Colors.white),
+                          ),
                         ),
                       ),
-                      Text(
-                        formatDuration(dest['duration_minutes']),
-                        style: text.labelMedium!.copyWith(color: Colors.white),
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.schedule_rounded, size: 13, color: Colors.white),
+                            const SizedBox(width: 4),
+                            Text(
+                              formatDuration(dest['duration_minutes']),
+                              style: text.labelSmall!.copyWith(color: Colors.white),
+                            ),
+                          ],
+                        ),
                       ),
                     ],
                   ),
@@ -368,7 +418,7 @@ class _HomeScreenState extends State<HomeScreen> with AppAccess {
       borderRadius: BorderRadius.circular(14),
       onTap: () => _search(r['origin_code'], r['dest_code']),
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 9),
+        padding: const EdgeInsets.symmetric(vertical: 11),
         child: Row(
           children: [
             const IconTile(Icons.directions_bus_rounded),
@@ -381,12 +431,24 @@ class _HomeScreenState extends State<HomeScreen> with AppAccess {
                     '${_place(r['origin_name'], r['origin_name_km'])} → ${_place(r['dest_name'], r['dest_name_km'])}',
                     style: text.titleSmall,
                   ),
-                  Text(formatDuration(r['duration_minutes']), style: text.bodySmall),
+                  const SizedBox(height: 2),
+                  Row(
+                    children: [
+                      Icon(Icons.schedule_rounded, size: 13, color: p.mutedText),
+                      const SizedBox(width: 4),
+                      Flexible(child: Text(formatDuration(r['duration_minutes']), style: text.bodySmall)),
+                    ],
+                  ),
                 ],
               ),
             ),
             const SizedBox(width: 8),
-            Text(formatMoney(r['starting_fare_usd']), style: text.titleSmall!.copyWith(color: p.primary)),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(color: p.accent, borderRadius: BorderRadius.circular(10)),
+              child: Text(formatMoney(r['starting_fare_usd']), style: text.labelMedium!.copyWith(color: p.primary)),
+            ),
+            const SizedBox(width: 4),
             Icon(Icons.chevron_right_rounded, color: p.mutedText),
           ],
         ),
@@ -394,12 +456,211 @@ class _HomeScreenState extends State<HomeScreen> with AppAccess {
     );
   }
 
-  Widget _contact(IconData icon, String label, Uri link) => ListTile(
-    contentPadding: EdgeInsets.zero,
-    leading: IconTile(icon),
-    title: Text(label, style: Theme.of(context).textTheme.titleSmall),
-    onTap: () => launchUrl(link),
-  );
+}
+
+class _WhyTravelCard extends StatelessWidget {
+  const _WhyTravelCard({required this.brand, required this.title, required this.reasons});
+
+  final String brand;
+  final String title;
+  final List<(IconData, String)> reasons;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(24),
+      child: Stack(
+        children: [
+          Positioned.fill(child: const DecoratedBox(decoration: BoxDecoration(gradient: Palette.night))),
+          Positioned(
+            top: -40,
+            right: -30,
+            child: IgnorePointer(
+              child: Container(
+                width: 170,
+                height: 170,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: RadialGradient(
+                    colors: [Palette.brand.withValues(alpha: 0.34), Colors.transparent],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: Palette.brand.withValues(alpha: 0.24),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: Palette.glow.withValues(alpha: 0.4)),
+                  ),
+                  child: Text(brand, style: text.labelSmall!.copyWith(color: Palette.glow)),
+                ),
+                const SizedBox(height: 10),
+                Semantics(header: true, child: Text(title, style: text.titleLarge!.copyWith(color: Colors.white))),
+                const SizedBox(height: 16),
+                LayoutBuilder(
+                  builder: (context, box) => Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    children: [
+                      for (final (icon, label) in reasons)
+                        Container(
+                          width: (box.maxWidth - 10) / 2,
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.08),
+                            borderRadius: BorderRadius.circular(18),
+                            border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Container(
+                                width: 38,
+                                height: 38,
+                                decoration: BoxDecoration(
+                                  color: Palette.brand.withValues(alpha: 0.24),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Icon(icon, size: 20, color: Palette.glow),
+                              ),
+                              const SizedBox(height: 10),
+                              Text(label, style: text.titleSmall!.copyWith(color: Colors.white)),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ContactCard extends StatelessWidget {
+  const _ContactCard({
+    required this.title,
+    required this.subtitle,
+    required this.phone,
+    required this.email,
+    required this.telegramLabel,
+    required this.facebookLabel,
+    required this.telegramUrl,
+    required this.facebookUrl,
+  });
+
+  final String title;
+  final String subtitle;
+  final String? phone;
+  final String? email;
+  final String telegramLabel;
+  final String facebookLabel;
+  final String telegramUrl;
+  final String facebookUrl;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.colors;
+    final text = Theme.of(context).textTheme;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(18),
+      decoration: p.surface(),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const IconTile(Icons.headset_mic_rounded),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Semantics(header: true, child: Text(title, style: text.titleMedium)),
+                    Text(subtitle, style: text.bodySmall),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          if (phone != null) ...[
+            _DirectContactTile(
+              icon: Icons.phone_rounded,
+              value: phone!,
+              onTap: () => launchUrl(Uri(scheme: 'tel', path: phone!.replaceAll(RegExp(r'[^\d+]'), ''))),
+            ),
+            const SizedBox(height: 8),
+          ],
+          if (email != null) ...[
+            _DirectContactTile(
+              icon: Icons.mail_rounded,
+              value: email!,
+              onTap: () => launchUrl(Uri(scheme: 'mailto', path: email!)),
+            ),
+            const SizedBox(height: 8),
+          ],
+          _DirectContactTile(
+            icon: Icons.send_rounded,
+            value: telegramLabel,
+            onTap: () => launchUrl(Uri.parse(telegramUrl), mode: LaunchMode.externalApplication),
+          ),
+          const SizedBox(height: 8),
+          _DirectContactTile(
+            icon: Icons.facebook_rounded,
+            value: facebookLabel,
+            onTap: () => launchUrl(Uri.parse(facebookUrl), mode: LaunchMode.externalApplication),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DirectContactTile extends StatelessWidget {
+  const _DirectContactTile({required this.icon, required this.value, required this.onTap});
+
+  final IconData icon;
+  final String value;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.colors;
+    final text = Theme.of(context).textTheme;
+    return Material(
+      color: p.muted,
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(14),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          child: Row(
+            children: [
+              Icon(icon, size: 19, color: p.primary),
+              const SizedBox(width: 12),
+              Expanded(child: Text(value, style: text.titleSmall)),
+              Icon(Icons.arrow_outward_rounded, size: 17, color: p.mutedText),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// Cards in a row that slides sideways, all as high as the highest.
@@ -419,30 +680,49 @@ class _Carousel extends StatelessWidget {
 }
 
 class _Heading extends StatelessWidget {
-  const _Heading(this.title, this.subtitle);
+  const _Heading(this.title, this.subtitle, {this.icon});
 
   final String title;
   final String subtitle;
+  final IconData? icon;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(top: 12),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Semantics(header: true, child: Text(title, style: Theme.of(context).textTheme.titleLarge)),
-        const SizedBox(height: 2),
-        Text(subtitle, style: Theme.of(context).textTheme.bodySmall),
-      ],
-    ),
-  );
+  Widget build(BuildContext context) {
+    final p = context.colors;
+    final text = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (icon != null) ...[
+            Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(color: p.accent, borderRadius: BorderRadius.circular(12)),
+              child: Icon(icon, size: 20, color: p.primary),
+            ),
+            const SizedBox(width: 11),
+          ],
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Semantics(header: true, child: Text(title, style: text.titleLarge)),
+                const SizedBox(height: 2),
+                Text(subtitle, style: text.bodySmall),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
-/// The picture at the top of the home page, with the search card lying over its lower edge.
+/// The square picture banner at the top of the home page, with the search card lying over its lower edge.
 class _Hero extends StatelessWidget {
   const _Hero({required this.child});
-
-  static const _round = BorderRadius.vertical(bottom: Radius.circular(32));
 
   final Widget child;
 
@@ -450,7 +730,6 @@ class _Hero extends StatelessWidget {
   Widget build(BuildContext context) {
     final app = context.app;
     final text = Theme.of(context).textTheme;
-    final dark = Theme.of(context).brightness == Brightness.dark;
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.light,
       child: Stack(
@@ -459,7 +738,6 @@ class _Hero extends StatelessWidget {
             bottom: 130,
             child: Container(
               decoration: const BoxDecoration(
-                borderRadius: _round,
                 image: DecorationImage(
                   image: AssetImage('assets/images/dest-siem-reap.jpg'),
                   fit: BoxFit.cover,
@@ -467,11 +745,31 @@ class _Hero extends StatelessWidget {
                 ),
               ),
               foregroundDecoration: BoxDecoration(
-                borderRadius: _round,
                 gradient: LinearGradient(
                   begin: Alignment.topCenter,
                   end: Alignment.bottomCenter,
-                  colors: [Palette.navy.withValues(alpha: 0.7), Palette.navy.withValues(alpha: 0.9)],
+                  stops: const [0.0, 0.5, 1.0],
+                  colors: [
+                    Palette.navy.withValues(alpha: 0.72),
+                    Palette.navy.withValues(alpha: 0.58),
+                    Palette.navy.withValues(alpha: 0.94),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          Positioned(
+            top: -36,
+            right: -28,
+            child: IgnorePointer(
+              child: Container(
+                width: 160,
+                height: 160,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: RadialGradient(
+                    colors: [Palette.brand.withValues(alpha: 0.32), Colors.transparent],
+                  ),
                 ),
               ),
             ),
@@ -480,41 +778,61 @@ class _Hero extends StatelessWidget {
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 640),
               child: Padding(
-                padding: EdgeInsets.fromLTRB(16, MediaQuery.paddingOf(context).top + 10, 16, 0),
+                padding: EdgeInsets.fromLTRB(16, MediaQuery.paddingOf(context).top + 12, 16, 0),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
                       children: [
-                        const BrandMark(size: 38),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            app.tr('ICT BMC Express'),
-                            overflow: TextOverflow.ellipsis,
-                            style: text.titleMedium!.copyWith(color: Colors.white),
+                        Flexible(
+                          child: Container(
+                            padding: const EdgeInsets.fromLTRB(6, 6, 14, 6),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(24),
+                              border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const BrandMark(size: 32),
+                                const SizedBox(width: 9),
+                                Flexible(
+                                  child: Text(
+                                    app.tr('ICT BMC Express'),
+                                    overflow: TextOverflow.ellipsis,
+                                    style: text.titleSmall!.copyWith(color: Colors.white),
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
-                        const LanguageButton(onDark: true),
-                        const SizedBox(width: 6),
-                        IconButton(
-                          tooltip: app.tr('Toggle Theme'),
-                          style: IconButton.styleFrom(
-                            fixedSize: const Size.square(38),
-                            backgroundColor: Colors.white.withValues(alpha: 0.16),
-                            foregroundColor: Colors.white,
-                          ),
-                          onPressed: () => app.setThemeMode(dark ? ThemeMode.light : ThemeMode.dark),
-                          icon: Icon(dark ? Icons.light_mode_rounded : Icons.dark_mode_rounded, size: 19),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 28),
-                    Text(
-                      app.tr("Cambodia's Trusted Intercity Bus Network"),
-                      style: text.labelMedium!.copyWith(color: Palette.glow),
+                    const SizedBox(height: 24),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: Palette.brand.withValues(alpha: 0.24),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: Palette.glow.withValues(alpha: 0.45)),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.explore_rounded, size: 14, color: Palette.glow),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              app.tr("Cambodia's Trusted Intercity Bus Network"),
+                              style: text.labelSmall!.copyWith(color: Palette.glow),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: 10),
                     Semantics(
                       header: true,
                       child: Text(
@@ -522,7 +840,7 @@ class _Hero extends StatelessWidget {
                         style: text.headlineMedium!.copyWith(color: Colors.white),
                       ),
                     ),
-                    const SizedBox(height: 24),
+                    const SizedBox(height: 22),
                     child,
                   ],
                 ),

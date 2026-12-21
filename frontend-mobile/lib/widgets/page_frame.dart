@@ -1,7 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../core/app_state.dart';
-import '../core/i18n.dart';
 import '../core/theme.dart';
 
 final bookingSteps = [tx('Search'), tx('Choose Seats'), tx('Price'), tx('Payment'), tx('Boarding Pass')];
@@ -23,49 +22,8 @@ class AppTopBar extends StatelessWidget implements PreferredSizeWidget {
     // Asks about this page itself: another one may be open on top of it
     titleSpacing: (ModalRoute.of(context)?.isFirst ?? true) ? 20 : 0,
     title: FittedBox(fit: BoxFit.scaleDown, child: Text(title)),
-    actions: const [LanguageButton(), SizedBox(width: 12)],
     bottom: step == null ? null : PreferredSize(preferredSize: const Size.fromHeight(38), child: _StepBar(step!)),
   );
-}
-
-class LanguageButton extends StatelessWidget {
-  const LanguageButton({super.key, this.onDark = false});
-
-  /// On the dark header of the home page.
-  final bool onDark;
-
-  @override
-  Widget build(BuildContext context) {
-    final app = context.app;
-    final p = context.colors;
-    final color = onDark ? Colors.white : p.text;
-    return PopupMenuButton<AppLang>(
-      tooltip: app.tr('Switch Language'),
-      initialValue: app.lang,
-      onSelected: app.setLang,
-      borderRadius: BorderRadius.circular(22),
-      itemBuilder: (_) => [for (final l in AppLang.values) PopupMenuItem(value: l, child: Text(l.label))],
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 5),
-        child: Container(
-          height: 38,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          decoration: BoxDecoration(
-            color: onDark ? Colors.white.withValues(alpha: 0.16) : p.card,
-            borderRadius: BorderRadius.circular(19),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.language_rounded, size: 18, color: color),
-              const SizedBox(width: 6),
-              Text(app.lang.name.toUpperCase(), style: Theme.of(context).textTheme.labelMedium!.copyWith(color: color)),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
 }
 
 class BrandMark extends StatelessWidget {
