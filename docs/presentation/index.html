@@ -1,0 +1,577 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OBRS | Online Booking Reservation System</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+Khmer:wght@400;500;600;700;800&display=swap">
+<style>
+:root{
+  --ink:#0f1b33; --body:#46536b; --line:#dbe2ec; --bg:#f5f7fb; --card:#fff;
+  --pax:#d1470a; --pax-soft:#fdeee5;      /* orange: what customers see */
+  --ops:#1f5fe0; --ops-soft:#e8effd;      /* blue: what staff use */
+  --ok:#0b7a4b; --ok-soft:#e2f5ec; --no:#b3261e; --no-soft:#fdeae8;
+  --sans:"Inter","Noto Sans Khmer","Khmer OS","Leelawadee UI",system-ui,sans-serif;
+}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%}
+body{background:var(--bg);color:var(--ink);font:400 20px/1.5 var(--sans);overflow:hidden;-webkit-font-smoothing:antialiased}
+body.dark{background:var(--ink)}
+html[lang=km] body{line-height:1.7}
+a{color:inherit}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+:focus-visible{outline:3px solid #7fa6f5;outline-offset:3px;border-radius:8px}
+svg.i{width:1em;height:1em;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none;display:block}
+
+/* Stage: 1280 x 720, scaled to the window by the script */
+#stage{position:absolute;left:50%;top:0;width:1280px;height:720px;transform-origin:0 0}
+.slide{position:absolute;inset:0;padding:64px 72px 84px;display:none;flex-direction:column;background:var(--bg)}
+.slide.on{display:flex}
+.slide.navy{background:var(--ink);color:#fff}
+@media (prefers-reduced-motion:no-preference){.slide.on{animation:in .35s ease-out}@keyframes in{from{opacity:0}}}
+
+h1{font-size:60px;line-height:1.08;font-weight:800;letter-spacing:-.025em;text-wrap:balance}
+h2{font-size:42px;line-height:1.15;font-weight:800;letter-spacing:-.02em;max-width:1136px;text-wrap:balance}
+h3{font-size:22px;line-height:1.3;font-weight:700}
+.lead{font-size:22px;color:var(--body);max-width:860px;margin-top:14px}
+.navy .lead{color:#c3cde0}
+p{color:var(--body)} .navy p{color:#c3cde0}
+html[lang=km] h1{font-size:50px;line-height:1.4;letter-spacing:0}
+html[lang=km] h2{font-size:36px;line-height:1.45;letter-spacing:0}
+html[lang=km] h3{font-size:21px;line-height:1.5}
+html[lang=km] .lead{font-size:20px;margin-top:8px}
+.fill{flex:1;min-height:0;display:grid;margin-top:34px}
+html[lang=km] .fill{margin-top:22px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:26px}
+.ic{width:52px;height:52px;border-radius:14px;display:grid;place-items:center;font-size:26px;background:var(--ops-soft);color:var(--ops);flex:none}
+.pax .ic,.ic.pax{background:var(--pax-soft);color:var(--pax)}
+.card h3{margin:16px 0 4px}
+.card p{font-size:18px}
+html[lang=km] .card p{font-size:17px}
+.foot{font-size:16px;margin-top:18px}
+
+/* Controls */
+#lang{position:absolute;right:28px;top:22px;display:flex;background:#e6ebf3;border-radius:99px;padding:4px;z-index:5}
+#lang button{padding:5px 16px;border-radius:99px;font-size:15px;font-weight:700;line-height:1.6;color:#46536b}
+#lang button[aria-pressed=true]{background:#fff;color:var(--ink);box-shadow:0 1px 3px #0f1b3333}
+.dark #lang{background:#24334f}.dark #lang button{color:#c3cde0}.dark #lang button[aria-pressed=true]{background:#fff;color:var(--ink)}
+#nav{position:absolute;left:72px;right:72px;bottom:20px;height:44px;display:flex;align-items:center;gap:18px;z-index:5;color:var(--body)}
+.dark #nav{color:#c3cde0}
+#nav>button{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;font-size:22px}
+#nav>button:hover{background:#0f1b3314}.dark #nav>button:hover{background:#ffffff1f}
+#nav>button:disabled{opacity:.3;cursor:default}
+#count{font-size:16px;font-weight:600;font-variant-numeric:tabular-nums;min-width:62px;text-align:center}
+/* The slides are stops on a bus route */
+#route{flex:1;display:flex;justify-content:space-between;position:relative}
+#route::before,#route i{content:"";position:absolute;left:10px;top:50%;height:3px;margin-top:-1.5px;border-radius:3px}
+#route::before{right:10px;background:#d3dbe7}.dark #route::before{background:#34456a}
+#route i{background:var(--pax);width:calc((100% - 20px)*var(--p,0));transition:width .35s}
+#route button{width:20px;height:28px;display:grid;place-items:center;position:relative}
+#route button::before{content:"";width:12px;height:12px;border-radius:50%;background:var(--bg);border:3px solid #b9c4d6}
+.dark #route button::before{background:var(--ink);border-color:#4a5d85}
+#route button.past::before{border-color:var(--pax);background:var(--pax)}
+#route button.now::before{width:18px;height:18px;border-color:var(--pax);background:#fff}
+
+#notes{position:fixed;left:0;right:0;bottom:0;background:#fff;color:var(--ink);border-top:4px solid var(--pax);padding:16px 32px 20px;font-size:18px;max-height:38vh;overflow:auto;z-index:20}
+#notes[hidden]{display:none}
+#notes b{display:block;font-size:15px;color:var(--pax)}
+.slide aside{display:none}
+
+/* 1 Title */
+.title .fill{grid-template-columns:1fr 430px;gap:64px;align-items:center;margin:0!important}
+.brand{display:flex;align-items:center;gap:14px;font-weight:700;font-size:20px}
+.brand span{width:46px;height:46px;border-radius:13px;background:var(--pax);display:grid;place-items:center;font-size:26px}
+.title .lead{font-size:24px;margin-top:22px}
+.who{margin-top:44px;font-size:18px}
+.who strong{display:block;color:#fff;font-size:20px}
+.pass{background:#fff;color:var(--ink);border-radius:24px;box-shadow:0 30px 60px #0006;transform:rotate(2.5deg)}
+.pass>div{padding:26px 30px}
+.pass .top{border-bottom:2px dashed #c9d2df;position:relative}
+.pass .top::before,.pass .top::after{content:"";position:absolute;bottom:-14px;width:26px;height:26px;border-radius:50%;background:var(--ink)}
+.pass .top::before{left:-14px}.pass .top::after{right:-14px}
+.leg{display:flex;align-items:center;gap:14px;font-size:44px;font-weight:800;letter-spacing:-.02em}
+.leg u{flex:1;height:3px;background:var(--pax);border-radius:2px;position:relative;text-decoration:none}
+.leg u::before,.leg u::after{content:"";position:absolute;top:-5px;width:13px;height:13px;border-radius:50%;border:3px solid var(--pax);background:#fff}
+.leg u::before{left:-3px}.leg u::after{right:-3px}
+.pass dl{display:grid;grid-template-columns:repeat(3,auto);justify-content:space-between;margin-top:16px}
+.pass dt{font-size:14px;color:var(--body)}.pass dd{margin:0;font-weight:700;font-size:20px}
+.pass .bot{display:flex;gap:24px;align-items:center}
+.pass .bot svg{width:120px;height:120px;flex:none}
+.pass p{color:var(--body)}
+.pass .bot p{font-size:17px}
+
+/* 2 Challenge */
+.split{grid-template-columns:repeat(2,1fr);gap:20px}
+.pain{display:flex;gap:24px;align-items:center;padding:26px 32px}
+.pain h3{margin:0 0 6px;font-size:27px}
+.slide .pain p{font-size:21px}
+.pain .ic{width:72px;height:72px;font-size:36px;border-radius:20px}
+.pain .ic{background:var(--no-soft);color:var(--no)}
+
+/* 3 Introducing */
+.hub{grid-template-columns:1fr 300px 1fr;align-items:center;gap:0}
+.hub ul{list-style:none;padding:0;display:grid;gap:18px}
+.hub li{background:#fff;border:1px solid var(--line);border-radius:16px;padding:16px 20px;display:flex;gap:16px;align-items:center;font-weight:600;position:relative}
+.hub li::after{content:"";position:absolute;top:50%;width:46px;height:3px;background:var(--pax);left:100%}
+.hub ul:last-child li::after{left:auto;right:100%;background:var(--ops)}
+.core{background:var(--ink);color:#fff;border-radius:28px;margin:0 46px;height:100%;max-height:330px;display:grid;place-content:center;justify-items:center;text-align:center;gap:10px;padding:18px}
+.core .i{font-size:54px;color:#ff9a63}.core b{font-size:30px}.core p{color:#c3cde0;font-size:17px}
+
+/* 4 Flow */
+.flow{grid-template-columns:repeat(5,1fr);align-content:center;gap:0 18px;isolation:isolate}
+.stop{text-align:center;position:relative}
+.stop::before{content:"";position:absolute;top:42px;left:calc(-50% - 9px);width:calc(100% + 18px);height:5px;background:var(--pax);z-index:-1}
+.stop:first-child::before{display:none}
+.stop .ic{width:88px;height:88px;border-radius:50%;margin:0 auto 20px;font-size:38px;background:#fff;border:5px solid var(--pax);color:var(--pax);position:relative}
+.stop:nth-child(5) .ic{background:var(--pax);color:#fff}
+.stop p{font-size:18px;margin-top:6px}
+.held{grid-column:3/5;margin:26px 12px 0;padding:14px 16px;border-radius:14px;background:var(--pax-soft);color:#8f2f04;font-weight:600;font-size:17px;text-align:center}
+
+/* 5 Customer features */
+.feat{grid-template-columns:1fr 300px;gap:72px;align-items:center}
+.rows{display:grid;gap:15px}
+.row{display:flex;gap:20px;align-items:center}
+.row h3{font-size:24px}
+.row p{font-size:19px}
+html[lang=km] .feat .rows{gap:8px} html[lang=km] .row p{font-size:18px;line-height:1.6}
+.phone{background:var(--ink);border-radius:38px;padding:11px;height:470px;margin-top:-56px;box-shadow:0 24px 48px #0f1b3333}
+.phone>div{background:#fff;border-radius:28px;height:100%;padding:20px 20px 16px;display:flex;flex-direction:column}
+.phone b{font-size:17px}.phone small{font-size:14px;color:var(--body);line-height:1.4}
+.seats{flex:1;display:grid;grid-template-columns:1fr 1fr 22px 1fr 1fr;gap:9px;margin:14px 0}
+.seats span{border-radius:8px;background:var(--ok-soft);color:var(--ok);font-size:14px;font-weight:700;display:grid;place-items:center}
+.seats .x{background:#e6eaf1;color:#66738a}.seats .me{background:var(--pax);color:#fff}
+.phone .buy{background:var(--pax);color:#fff;border-radius:12px;padding:10px;text-align:center;font-weight:700;font-size:16px}
+
+/* 6 Staff */
+.six{grid-template-columns:repeat(3,1fr);gap:20px}
+.six .card{padding:26px;display:flex;flex-direction:column;justify-content:flex-start}.slide .six p{font-size:19px}
+
+/* 7 Travel day */
+.day{grid-template-columns:1fr 1fr;gap:56px;align-items:center}
+.verdict{border-radius:20px;padding:24px 28px;display:flex;gap:20px;align-items:center;margin-bottom:18px}
+.verdict .i{font-size:54px}.verdict strong{font-size:27px;display:block;line-height:1.4}.verdict span{font-size:18px}
+.yes{background:var(--ok);color:#fff}.nope{background:var(--no);color:#fff}
+.day .rows{gap:24px}
+
+/* 8 Money */
+.money{grid-template-columns:330px 1fr;gap:56px;align-items:center}
+.big{background:var(--ops);color:#fff;border-radius:26px;padding:34px;height:100%;max-height:390px;display:flex;flex-direction:column;justify-content:center}
+.big b{font-size:128px;line-height:1;font-weight:800;letter-spacing:-.05em}.big h3{font-size:26px;margin:10px 0}.big p{color:#dbe6ff;font-size:18px}
+.money .rows{gap:22px}
+
+/* 9 Trust */
+.trust{grid-template-columns:repeat(6,1fr);gap:20px}
+.trust .card{grid-column:span 2;display:flex;flex-direction:column;padding:30px 28px}.slide .trust h3{font-size:25px}.slide .trust p{font-size:20px}.trust .card:nth-child(-n+2){grid-column:span 3}
+
+/* 10 Use cases */
+.use{grid-template-columns:repeat(3,1fr);gap:22px}
+.use .card{display:flex;flex-direction:column;padding:40px 30px}.slide .use h3{font-size:27px}.slide .use p{font-size:20px;min-height:3em}
+.use ul{padding:0;list-style:none;display:grid;gap:14px;margin-top:20px;padding-top:22px;border-top:1px solid var(--line)}
+.use li{font-size:19px;color:var(--ink);display:flex;gap:10px}.use li .i{color:var(--ok);margin-top:.3em}
+
+/* 11 Screens */
+.screens .fill{grid-template-columns:172px 1fr 214px;gap:26px;margin-top:20px;align-items:center}
+.thumbs{display:grid;gap:10px}
+.thumbs button{border-radius:12px;padding:12px 14px;text-align:left;font-size:16px;font-weight:600;color:var(--body);border:1px solid transparent;line-height:1.4}
+.thumbs button:hover{background:#e9eef6}
+.thumbs button[aria-pressed=true]{background:#fff;color:var(--ink);border-color:var(--line);box-shadow:inset 4px 0 0 var(--ops)}
+.shot{margin:0;border:1px solid var(--line);border-radius:16px;overflow:hidden;background:#fff;box-shadow:0 18px 40px #0f1b3320}
+.shot img[hidden]{display:none}
+.shot img:not([hidden]){display:block;width:100%;aspect-ratio:1708/960}
+.shot figcaption{padding:10px 18px;font-size:16px;color:var(--body);border-top:1px solid var(--line)}
+.slot{height:428px;border:2px dashed #a9b6ca;border-radius:30px;display:grid;place-content:center;justify-items:center;text-align:center;gap:10px;padding:18px;position:relative;overflow:hidden;font-size:16px;color:var(--body)}
+.slot .i{font-size:38px}.slot img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.slot code{font-size:13px}
+
+/* 12 Next */
+.next .fill{grid-template-columns:1fr 420px;gap:64px;align-items:center}
+.next ol{list-style:none;padding:0;display:grid;gap:24px;counter-reset:n}
+.next li{display:flex;gap:20px;counter-increment:n}
+.next li::before{content:counter(n);width:44px;height:44px;border-radius:50%;border:3px solid var(--pax);display:grid;place-items:center;font-weight:800;flex:none}
+.cta{background:#fff;color:var(--ink);border-radius:24px;padding:34px}
+.cta h3{font-size:26px}.cta p{color:var(--body);font-size:18px;margin-top:6px}
+.btn{display:flex;align-items:center;justify-content:center;gap:10px;background:var(--pax);color:#fff;text-decoration:none;font-weight:700;border-radius:14px;padding:15px;margin:22px 0}
+.btn:hover{background:#b53c06}
+.cta dl{display:grid;gap:8px;font-size:18px}.cta dl div{display:flex;gap:12px;align-items:center}.cta dd{margin:0}
+
+/* Phones and narrow windows: one column that scrolls */
+body.small{font-size:17px}
+.small #stage{position:static;width:auto;height:100%;transform:none!important}
+.small .slide{padding:76px 20px 96px;overflow-y:auto}
+.small h1,html[lang=km] .small h1{font-size:34px}.small h2,html[lang=km] .small h2{font-size:27px}.small .lead{font-size:18px}
+.small .slide .fill{grid-template-columns:minmax(0,1fr);flex:none;gap:18px;margin-top:22px!important}
+.small .trust .card{grid-column:auto!important}.small .slide .card h3{font-size:21px}.small .slide .card p{font-size:17px;min-height:0}.small .pain{padding:20px;align-items:flex-start}.small .pain .ic{width:48px;height:48px;font-size:25px;border-radius:14px}
+.small #lang{position:fixed;right:16px;top:14px}
+.small #nav{position:fixed;left:0;right:0;bottom:0;height:60px;padding:0 14px;background:var(--bg);border-top:1px solid var(--line)}
+.small.dark #nav{background:var(--ink);border-color:#24334f}
+.small .title .fill{align-content:center}
+.small .pass{transform:none;margin-top:10px}.small .pass>div{padding:18px 20px}.small .leg{font-size:34px}
+.small .core{margin:0;height:auto}.small .hub li::after{display:none}
+.small .stop{display:grid;grid-template-columns:64px 1fr;column-gap:16px;text-align:left}
+.small .stop::before{display:none}.small .stop .ic{width:60px;height:60px;font-size:26px;border-width:4px;margin:0;grid-row:span 2}
+.small .held{grid-column:auto;margin:0}
+.small .phone{margin:0 auto;width:270px}.small .big{height:auto}.small .big b{font-size:80px}
+.small .slot{width:214px;margin:auto}.small .thumbs{grid-template-columns:1fr 1fr}
+.small #route button{width:14px}.small #route button::before{width:8px;height:8px;border-width:2px}.small #route button.now::before{width:13px;height:13px}
+
+@page{size:1280px 720px;margin:0}
+@media print{
+  html,body{height:auto;background:#fff!important;overflow:visible}
+  *{-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important}
+  #nav,#lang,#notes{display:none!important}
+  #stage{position:static;width:1280px;height:auto;transform:none!important}
+  .slide{position:relative;display:flex!important;width:1280px;height:720px;overflow:hidden;animation:none!important;break-after:page;break-inside:avoid}
+  .slide:last-of-type{break-after:auto}
+  .pass,.phone,.shot{box-shadow:none}
+}
+</style>
+</head>
+<body class="dark">
+
+<!-- Icons -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="bus" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="15" rx="3"/><path d="M4 11h16M8 3v8M16 3v8M7 18v2.5M17 18v2.5M8 15h.01M16 15h.01"/></symbol>
+<symbol id="search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></symbol>
+<symbol id="seat" viewBox="0 0 24 24"><path d="M7 4h7a2 2 0 0 1 2 2v8H8a2 2 0 0 1-2-1.7L5 6a2 2 0 0 1 2-2ZM8 14v3h11v-5M9 17v3M18 17v3"/></symbol>
+<symbol id="tag" viewBox="0 0 24 24"><path d="M12 3H4v8l9.5 9.5a2 2 0 0 0 2.8 0l5.2-5.2a2 2 0 0 0 0-2.8L12 3ZM8 7.5h.01"/></symbol>
+<symbol id="pay" viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 10h19M6.5 15h4"/></symbol>
+<symbol id="qr" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3M21 14v.01M14 21v-.01M18 21h3v-3"/></symbol>
+<symbol id="phone" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 18h2"/></symbol>
+<symbol id="swap" viewBox="0 0 24 24"><path d="M4 8h15l-4-4M20 16H5l4 4"/></symbol>
+<symbol id="users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0M16 4.3a4 4 0 0 1 0 7.4M18 14.5a7 7 0 0 1 4 6.5"/></symbol>
+<symbol id="map" viewBox="0 0 24 24"><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="5" r="2.5"/><path d="M8.5 19H16a3.5 3.5 0 0 0 0-7H8a3.5 3.5 0 0 1 0-7h7.5"/></symbol>
+<symbol id="cash" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.6"/><path d="M6 12h.01M18 12h.01"/></symbol>
+<symbol id="help" viewBox="0 0 24 24"><path d="M4 14v-2a8 8 0 0 1 16 0v2M4 14h3v5H5a1 1 0 0 1-1-1v-4ZM20 14h-3v5h2a1 1 0 0 0 1-1v-4ZM19 19c0 1.7-2 2.5-5 2.5"/></symbol>
+<symbol id="shield" viewBox="0 0 24 24"><path d="M12 3 4.5 6v5.5c0 4.7 3.1 8 7.5 9.5 4.400-1.500 7.500-4.800 7.500-9.500V6L12 3Z"/><path d="m9 12 2.200 2.200L15.500 10"/></symbol>
+<symbol id="lock" viewBox="0 0 24 24"><rect x="4.500" y="10.500" width="15" height="10" rx="2"/><path d="M8 10.500V7a4 4 0 0 1 8 0v3.500"/></symbol>
+<symbol id="save" viewBox="0 0 24 24"><ellipse cx="12" cy="5.500" rx="8" ry="3"/><path d="M4 5.500v13c0 1.700 3.600 3 8 3s8-1.300 8-3v-13M4 12c0 1.700 3.600 3 8 3s8-1.300 8-3"/></symbol>
+<symbol id="globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c5 5 5 13 0 18M12 3c-5 5-5 13 0 18"/></symbol>
+<symbol id="list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4.500 6h.01M4.500 12h.01M4.500 18h.01"/></symbol>
+<symbol id="chart" viewBox="0 0 24 24"><path d="M4 3v17h17M9 16v-4M13.500 16V8M18 16v-6"/></symbol>
+<symbol id="bell" viewBox="0 0 24 24"><path d="M6 9a6 6 0 0 1 12 0c0 6 2.500 7 2.500 7h-17S6 15 6 9ZM10 20a2.300 2.300 0 0 0 4 0"/></symbol>
+<symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></symbol>
+<symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.500 2"/></symbol>
+<symbol id="ok" viewBox="0 0 24 24"><path d="m5 12.500 4.500 4.500L19 7"/></symbol>
+<symbol id="yes" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12.300 2.800 2.700L16 9.500"/></symbol>
+<symbol id="no" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6M15 9l-6 6"/></symbol>
+<symbol id="prev" viewBox="0 0 24 24"><path d="m14.500 6-6 6 6 6"/></symbol>
+<symbol id="nxt" viewBox="0 0 24 24"><path d="m9.500 6 6 6-6 6"/></symbol>
+<symbol id="mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.500"/><path d="m4 7.500 8 6 8-6"/></symbol>
+<symbol id="cal" viewBox="0 0 24 24"><rect x="3.500" y="5" width="17" height="15.500" rx="2.500"/><path d="M3.500 10h17M8 3v4M16 3v4"/></symbol>
+</defs></svg>
+
+<main id="stage">
+
+<!-- 1 -->
+<section class="slide navy title on">
+  <div class="fill">
+    <div>
+      <h1><span>OBRS</span><br><span data-km="ប្រព័ន្ធកក់សំបុត្រអនឡាញ">Online Booking Reservation System</span></h1>
+      <p class="lead" data-km="លក់គ្រប់កៅអីតែម្តងគត់ តាមគេហទំព័រ ទូរសព្ទ និងបញ្ជរ ហើយដឹងច្បាស់ថាប្រាក់ទៅណា។">Sell every seat once, on the web, on the phone and at the counter, and always know where the money went.</p>
+      <p class="who"><strong data-cfg="presenter"></strong><span data-cfg="role"></span></p>
+    </div>
+    <div class="pass" aria-hidden="true">
+      <div class="top">
+        <div class="leg">PP<u></u>SR</div>
+        <p data-km="ភ្នំពេញ ទៅ សៀមរាប">Phnom Penh to Siem Reap</p>
+        <dl><div><dt data-km="ចេញដំណើរ">Departs</dt><dd>08:00</dd></div><div><dt data-km="មកដល់">Arrives</dt><dd>13:30</dd></div><div><dt data-km="កៅអី">Seat</dt><dd>03A</dd></div></dl>
+      </div>
+      <div class="bot"><svg id="qrart" viewBox="0 0 21 21" shape-rendering="crispEdges"></svg><p data-km="បង្ហាញកូដនេះ ពេលឡើងរថយន្ត">Show this code when you board</p></div>
+    </div>
+  </div>
+  <aside data-km="ស្វាគមន៍ និងណែនាំខ្លួន។ OBRS ត្រូវបានបង្កើតសម្រាប់ក្រុមហ៊ុនរថយន្តក្រុងរត់តាមខេត្ត។ សួរភ្ញៀវ៖ «សព្វថ្ងៃ អ្នកលក់សំបុត្រតាមមធ្យោបាយប៉ុន្មាន?» ចម្លើយរបស់គេនឹងជួយដឹកនាំបទបង្ហាញទាំងមូល។">Welcome everyone and introduce yourself. OBRS is built for intercity bus operators. Open with a question: “In how many different ways do you sell a ticket today?” Their answer guides the rest of the talk.</aside>
+</section>
+
+<!-- 2 -->
+<section class="slide">
+  <h2 data-km="ការកក់ដោយដៃ ធ្វើឱ្យបាត់បង់កៅអី ពេលវេលា និងទំនុកចិត្ត">Manual booking costs you seats, time and trust</h2>
+  <div class="fill split">
+    <div class="card pain"><div class="ic"><svg class="i"><use href="#copy"/></svg></div><div><h3 data-km="កៅអីមួយ លក់ឱ្យមនុស្សពីរនាក់">One seat, sold twice</h3><p data-km="បញ្ជរ និងការកក់តាមទូរសព្ទប្រើបញ្ជីផ្សេងគ្នា ហើយបញ្ហាលេចឡើងនៅពេលឡើងរថយន្ត។">The counter and phone orders use different lists, and the clash shows up at the bus door.</p></div></div>
+    <div class="card pain"><div class="ic"><svg class="i"><use href="#clock"/></svg></div><div><h3 data-km="ឆ្លើយយឺត បាត់ការលក់">Slow replies, lost sales</h3><p data-km="អតិថិជនត្រូវរង់ចាំបុគ្គលិក ដើម្បីដឹងថាមានកៅអីទំនេរ និងតម្លៃប៉ុន្មាន។">Customers wait for a person just to learn what is free and what it costs.</p></div></div>
+    <div class="card pain"><div class="ic"><svg class="i"><use href="#cash"/></svg></div><div><h3 data-km="ប្រាក់ពិបាកផ្ទៀងផ្ទាត់">Money that is hard to match</h3><p data-km="សាច់ប្រាក់ ការទូទាត់អនឡាញ និងការសងប្រាក់ ត្រូវពិនិត្យដោយដៃនៅចុងថ្ងៃ។">Cash, online payments and refunds are compared by hand at the end of the day.</p></div></div>
+    <div class="card pain"><div class="ic"><svg class="i"><use href="#list"/></svg></div><div><h3 data-km="កំណត់ត្រារាយប៉ាយ">Scattered records</h3><p data-km="ពេលរថយន្តខូច ឬយឺត គ្មានអ្នកណាមានបញ្ជីតែមួយថាអ្នកណាត្រូវជូនដំណឹង។">When a bus is late or breaks down, nobody has one list of who to contact.</p></div></div>
+  </div>
+  <aside data-km="កុំរាប់គ្រប់ចំណុចទាំងអស់។ ជ្រើសមួយ ឬពីរដែលភ្ញៀវបានលើកឡើង ហើយសុំឧទាហរណ៍ពិតពីគេ។ ចំណុចទាំងនេះជាបញ្ហាទូទៅ មិនមែនជាទិន្នន័យស្ទង់មតិទេ។">Do not read out all four. Pick the one or two your audience already mentioned and ask for a real example from their own week. These are common situations, not survey results, so do not attach numbers to them.</aside>
+</section>
+
+<!-- 3 -->
+<section class="slide">
+  <h2 data-km="ប្រព័ន្ធតែមួយ សម្រាប់គ្រប់កៅអី គ្រប់ការលក់ និងគ្រប់ដំណើរ">One system for every seat, every sale and every trip</h2>
+  <p class="lead" data-km="OBRS សម្រាប់ក្រុមហ៊ុនរថយន្តក្រុងរត់តាមខេត្ត៖ អតិថិជនកក់ដោយខ្លួនឯង ហើយក្រុមការងារធ្វើការលើទិន្នន័យតែមួយ។">OBRS is for intercity bus operators. Customers book for themselves, and your team works from the same live information.</p>
+  <div class="fill hub">
+    <ul class="pax">
+      <li><span class="ic"><svg class="i"><use href="#globe"/></svg></span><span data-km="គេហទំព័រកក់សំបុត្រ">Booking website</span></li>
+      <li><span class="ic"><svg class="i"><use href="#phone"/></svg></span><span data-km="កម្មវិធី Android និង iPhone">App for Android and iPhone</span></li>
+      <li><span class="ic"><svg class="i"><use href="#cash"/></svg></span><span data-km="ការលក់នៅបញ្ជរ">Counter sales</span></li>
+    </ul>
+    <div class="core"><svg class="i"><use href="#bus"/></svg><b>OBRS</b><p data-km="កៅអី និងតម្លៃតែមួយ សម្រាប់ទាំងអស់គ្នា">One set of seats and prices for everyone</p></div>
+    <ul>
+      <li><span class="ic"><svg class="i"><use href="#map"/></svg></span><span data-km="ផែនការ និងតម្លៃ">Planning and pricing</span></li>
+      <li><span class="ic"><svg class="i"><use href="#qr"/></svg></span><span data-km="ការឡើងរថយន្ត និងសេវាអតិថិជន">Boarding and customer care</span></li>
+      <li><span class="ic"><svg class="i"><use href="#chart"/></svg></span><span data-km="ហិរញ្ញវត្ថុ និងរបាយការណ៍">Finance and reports</span></li>
+    </ul>
+  </div>
+  <aside data-km="ខាងឆ្វេងពណ៌ទឹកក្រូច គឺកន្លែងលក់សំបុត្រ។ ខាងស្តាំពណ៌ខៀវ គឺការងាររបស់បុគ្គលិក។ ចំណុចសំខាន់៖ គ្មានបញ្ជីកៅអីដាច់ដោយឡែកសម្រាប់អនឡាញ និងបញ្ជរទេ។ ពណ៌ទាំងពីរនេះប្រើដូចគ្នាពេញបទបង្ហាញ។">Orange on the left is where tickets are sold. Blue on the right is what your staff use. The key point: there is no separate seat list for online and for the counter. The same two colours are used through the whole deck.</aside>
+</section>
+
+<!-- 4 -->
+<section class="slide">
+  <h2 data-km="ពីការស្វែងរក រហូតដល់មានសំបុត្រ ក្នុង ៥ ជំហាន">From search to ticket in five steps</h2>
+  <p class="lead" data-km="អតិថិជនធ្វើបានទាំងអស់ដោយខ្លួនឯង ដោយមិនចាំបាច់ទូរសព្ទ។">Customers do all of it themselves, with no phone call.</p>
+  <div class="fill flow">
+    <div class="stop"><div class="ic"><svg class="i"><use href="#search"/></svg></div><h3 data-km="ស្វែងរក">Search</h3><p data-km="ផ្លូវ កាលបរិច្ឆេទ ទៅ ឬទៅមក">Route, date, one way or round trip</p></div>
+    <div class="stop"><div class="ic"><svg class="i"><use href="#seat"/></svg></div><h3 data-km="ជ្រើសកៅអី">Choose seats</h3><p data-km="លើប្លង់កៅអីពិតប្រាកដ">On a live map of the bus</p></div>
+    <div class="stop"><div class="ic"><svg class="i"><use href="#tag"/></svg></div><h3 data-km="ពិនិត្យតម្លៃ">Check the price</h3><p data-km="តម្លៃ ការបញ្ចុះ និងថ្លៃសេវា បង្ហាញច្បាស់">Fare, discount and fees, all shown</p></div>
+    <div class="stop"><div class="ic"><svg class="i"><use href="#pay"/></svg></div><h3 data-km="បង់ប្រាក់">Pay</h3><p data-km="KHQR ឬការទូទាត់តាមធនាគារ">KHQR or bank checkout</p></div>
+    <div class="stop"><div class="ic"><svg class="i"><use href="#qr"/></svg></div><h3 data-km="ទទួលសំបុត្រ QR">Get the QR ticket</h3><p data-km="លើអេក្រង់ និងជា PDF">On screen and as a PDF</p></div>
+    <div class="held" data-km="កៅអីត្រូវបានរក្សាទុក ១០ នាទី ខណៈអតិថិជនបង់ប្រាក់">Seats are held for 10 minutes while the customer pays</div>
+  </div>
+  <aside data-km="ដើរតាមជំហានដូចជាអ្នកជាអតិថិជន។ សង្កត់លើការរក្សាកៅអី ១០ នាទី៖ គ្មានអ្នកផ្សេងយកកៅអីនោះបានទេ ហើយបើមិនបង់ប្រាក់ កៅអីត្រូវដាក់លក់វិញ។ បើគេសួរ៖ ការទូទាត់ពិតត្រូវការគណនីជាមួយអ្នកផ្តល់សេវាទូទាត់របស់ក្រុមហ៊ុន ដែលភ្ជាប់នៅពេលដំឡើង។">Tell it as if you were the customer. Stress the 10-minute hold: nobody else can take the seat meanwhile, and an unpaid seat goes back on sale. If asked: real payments need the operator’s own account with a payment provider, connected during setup. The demo uses test payments.</aside>
+</section>
+
+<!-- 5 -->
+<section class="slide">
+  <h2 data-km="អតិថិជនធ្វើអ្វីៗបានដោយខ្លួនឯង">Customers can serve themselves, day or night</h2>
+  <div class="fill feat">
+    <div class="rows pax">
+      <div class="row"><div class="ic"><svg class="i"><use href="#search"/></svg></div><div><h3 data-km="រកឃើញដំណើរដែលត្រូវការ">Find the right trip</h3><p data-km="ប្រៀបធៀបម៉ោង កៅអីទំនេរ និងតម្លៃធម្មតា ឬ VIP។">Compare times, free seats, and Standard or VIP fares.</p></div></div>
+      <div class="row"><div class="ic"><svg class="i"><use href="#seat"/></svg></div><div><h3 data-km="ជ្រើសកៅអីច្បាស់លាស់">Pick the exact seat</h3><p data-km="កៅអីទំនេរ បានកាន់ និងបានលក់ បង្ហាញភ្លាមៗ។">Free, held and sold seats are shown live.</p></div></div>
+      <div class="row"><div class="ic"><svg class="i"><use href="#phone"/></svg></div><div><h3 data-km="ចូលគណនីដោយគ្មានពាក្យសម្ងាត់">Sign in without a password</h3><p data-km="ក្នុងកម្មវិធី ប្រើលេខទូរសព្ទ ឬអ៊ីមែល និងលេខកូដ ៦ ខ្ទង់ ឬទិញជាភ្ញៀវ។">In the app: phone or email plus a 6-digit code, or buy as a guest.</p></div></div>
+      <div class="row"><div class="ic"><svg class="i"><use href="#qr"/></svg></div><div><h3 data-km="សំបុត្រនៅជាប់ខ្លួន">Keep the ticket at hand</h3><p data-km="ក្នុងកម្មវិធី សំបុត្រ QR បើកបានទោះគ្មានអ៊ីនធឺណិត។">In the app, the QR ticket opens even without internet.</p></div></div>
+      <div class="row"><div class="ic"><svg class="i"><use href="#swap"/></svg></div><div><h3 data-km="ប្តូរ ឬលុបដំណើរ">Change or cancel a trip</h3><p data-km="តាមគោលការណ៍ដែលអ្នកកំណត់ ដោយឃើញថ្លៃពិន័យជាមុន។">Under the rules you set, with any charge shown first.</p></div></div>
+    </div>
+    <div class="phone" aria-hidden="true"><div>
+      <b data-km="ជ្រើសរើសកៅអី">Choose your seat</b><small data-km="ភ្នំពេញ → សៀមរាប · 08:00">Phnom Penh → Siem Reap · 08:00</small>
+      <div class="seats"><span class="x">01A</span><span>01B</span><i></i><span>01C</span><span>01D</span><span>02A</span><span class="x">02B</span><i></i><span>02C</span><span>02D</span><span class="me">03A</span><span>03B</span><i></i><span class="x">03C</span><span class="x">03D</span><span>04A</span><span>04B</span><i></i><span>04C</span><span>04D</span><span>05A</span><span>05B</span><i></i><span>05C</span><span class="x">05D</span></div>
+      <div class="buy" data-km="កៅអី 03A · $12.00">Seat 03A · $12.00</div>
+    </div></div>
+  </div>
+  <aside data-km="រូបទូរសព្ទជាគំនូរបង្ហាញ មិនមែនរូបថតអេក្រង់ទេ។ សង្កត់លើសំបុត្រដែលបើកបានដោយគ្មានអ៊ីនធឺណិត ព្រោះវាសំខាន់នៅស្ថានីយ៍ និងតាមផ្លូវ។ លេខកូដ ៦ ខ្ទង់ត្រូវការអ្នកផ្តល់សេវា SMS ឬអ៊ីមែលរបស់ក្រុមហ៊ុន។">The phone is an illustration, not a screenshot. Stress the ticket that opens without internet: it matters at stations and on the road. The 6-digit codes need the operator’s own SMS or email provider, connected during setup.</aside>
+</section>
+
+<!-- 6 -->
+<section class="slide">
+  <h2 data-km="បុគ្គលិកម្នាក់ៗ ឃើញតែផ្ទៃការងាររបស់ខ្លួន">Every team member gets a desk made for their job</h2>
+  <div class="fill six">
+    <div class="card"><div class="ic"><svg class="i"><use href="#map"/></svg></div><h3 data-km="ផែនការសេវា">Service planning</h3><p data-km="រៀបផ្លូវ គូរប្លង់កៅអី និងដាក់លក់កាលវិភាគ។">Set routes, draw the seat map, publish the timetable.</p></div>
+    <div class="card"><div class="ic"><svg class="i"><use href="#tag"/></svg></div><h3 data-km="តម្លៃ">Pricing</h3><p data-km="កំណត់តម្លៃតាមផ្លូវ កូដបញ្ចុះតម្លៃ ថ្លៃសេវា និងពន្ធ។">Set fares by route, promo codes, fees and tax.</p></div>
+    <div class="card"><div class="ic"><svg class="i"><use href="#cash"/></svg></div><h3 data-km="បញ្ជរលក់សំបុត្រ">Ticket counter</h3><p data-km="លក់ជូនភ្ញៀវដើរចូល បោះពុម្ពបង្កាន់ដៃ និងរាប់ប្រាក់ក្នុងថត។">Sell to walk-in customers, print receipts, count the drawer.</p></div>
+    <div class="card"><div class="ic"><svg class="i"><use href="#qr"/></svg></div><h3 data-km="ច្រកឡើងរថយន្ត">Boarding gate</h3><p data-km="ស្កេនសំបុត្រ និងឃើញអ្នកដែលមិនទាន់មកដល់។">Scan tickets and see who has not arrived yet.</p></div>
+    <div class="card"><div class="ic"><svg class="i"><use href="#help"/></svg></div><h3 data-km="សេវាអតិថិជន">Customer care</h3><p data-km="រកការកក់ ផ្ញើសំបុត្រម្តងទៀត ប្តូរ ឬលុបដំណើរ។">Find a booking, resend a ticket, change or cancel a trip.</p></div>
+    <div class="card"><div class="ic"><svg class="i"><use href="#shield"/></svg></div><h3 data-km="ប្រធានស្ថានីយ៍">Station supervisor</h3><p data-km="អនុម័តការបិទបេឡា ដោះស្រាយការយឺត និងប្តូររថយន្ត។">Approve cash closings, handle delays, swap a bus.</p></div>
+  </div>
+  <aside data-km="សួរថាអ្នកណាធ្វើការងារនីមួយៗនៅក្រុមហ៊ុនរបស់គេ។ មនុស្សម្នាក់អាចមើលការងារច្រើនបាន តាមសិទ្ធិដែលអ្នកគ្រប់គ្រងផ្តល់។ នាយកមានផ្ទាំងគ្រប់គ្រងផ្ទាល់ខ្លួន ដែលនឹងបង្ហាញនៅស្លាយអេក្រង់សំខាន់ៗ។">Ask who does each of these jobs in their company today. The operator’s administrator decides what each role can open. Directors also have their own dashboard, which you will see on the key screens slide.</aside>
+</section>
+
+<!-- 7 -->
+<section class="slide">
+  <h2 data-km="ថ្ងៃធ្វើដំណើរ កាន់តែស្ងប់ស្ងាត់">A calmer day of travel</h2>
+  <div class="fill day">
+    <div>
+      <div class="verdict yes"><svg class="i"><use href="#yes"/></svg><div><strong data-km="បានឡើងរថយន្ត">Boarded</strong><span data-km="Sok Dara · កៅអី 03A">Sok Dara · Seat 03A</span></div></div>
+      <div class="verdict nope"><svg class="i"><use href="#no"/></svg><div><strong data-km="កុំឱ្យឡើង">Do not board</strong><span data-km="សំបុត្រនេះបានប្រើរួចហើយ">This ticket has already been used</span></div></div>
+      <p data-km="ចម្លើយច្បាស់លាស់សម្រាប់រាល់ការស្កេន ដោយប្រើកាមេរ៉ា ឬម៉ាស៊ីនស្កេន។">A clear answer for every scan, with a camera or a handheld scanner.</p>
+    </div>
+    <div class="rows">
+      <div class="row"><div class="ic"><svg class="i"><use href="#list"/></svg></div><div><h3 data-km="បញ្ជីអ្នកដំណើរផ្ទាល់">Live passenger list</h3><p data-km="ឃើញអ្នកដែលបានឡើង និងនៅសល់ មុនពេលចេញដំណើរ។">See who is on board and who is missing before you leave.</p></div></div>
+      <div class="row"><div class="ic"><svg class="i"><use href="#bus"/></svg></div><div><h3 data-km="ប្តូររថយន្តដោយមិនបាត់កៅអី">Swap a bus, keep the seats</h3><p data-km="អ្នកដំណើរត្រូវបានរៀបចំកៅអីប្រភេទដូចគ្នា លើរថយន្តជំនួស។">Travelers are placed in the same seat class on the replacement.</p></div></div>
+      <div class="row"><div class="ic"><svg class="i"><use href="#bell"/></svg></div><div><h3 data-km="ក្រុមការងារដឹងភ្លាម">Your team knows at once</h3><p data-km="ការកក់ ការទូទាត់ និងការរំខាន អាចផ្ញើទៅក្រុម Telegram របស់អ្នក។">Bookings, payments and disruptions can go to your Telegram group.</p></div></div>
+    </div>
+  </div>
+  <aside data-km="បើអាច សូមស្កេនសំបុត្រផ្ទាល់នៅទីនេះ។ ក្រហមប្រាប់មូលហេតុ៖ ខុសរថយន្ត ខុសចំណត បានឡើងរួច ឬបានលុបចោល។ ត្រូវស្មោះត្រង់៖ ការស្កេនត្រូវការអ៊ីនធឺណិត។ ពេលដាច់បណ្តាញ បុគ្គលិកប្រើបញ្ជីក្រដាស ហើយបញ្ចូលវិញពេលក្រោយ។ ការប្តូររថយន្តត្រូវបានបិទ បន្ទាប់ពីចាប់ផ្តើមឡើងរថយន្ត។">Scan a real ticket here if you can. Red also gives the reason: wrong bus, wrong stop, already boarded or cancelled. Be open about one limit: scanning needs a connection. During an outage, crew use a paper list and enter it afterwards. A bus can no longer be swapped once boarding has started.</aside>
+</section>
+
+<!-- 8 -->
+<section class="slide">
+  <h2 data-km="ដឹងច្បាស់ថា គ្រប់ប្រាក់មកពីណា និងទៅណា">Know where every dollar and riel went</h2>
+  <div class="fill money">
+    <div class="big"><b>15</b><h3 data-km="របាយការណ៍រួចរាល់">ready-made reports</h3><p data-km="ការលក់ ចំនួនអ្នកដំណើរ សាច់ប្រាក់ ការសងប្រាក់ និងច្រើនទៀត ជា PDF ឬ Excel។">Sales, passenger load, cash, refunds and more, as PDF or Excel.</p></div>
+    <div class="rows">
+      <div class="row"><div class="ic"><svg class="i"><use href="#cash"/></svg></div><div><h3 data-km="ថតប្រាក់ត្រូវរាប់ និងអនុម័ត">Every cash drawer is counted and approved</h3><p data-km="ភ្នាក់ងាររាប់ ប្រធានស្ថានីយ៍ពិនិត្យភាពខុសគ្នា។">The agent counts, the supervisor checks any difference.</p></div></div>
+      <div class="row"><div class="ic"><svg class="i"><use href="#pay"/></svg></div><div><h3 data-km="ការទូទាត់មិនត្រូវគ្នា លេចឡើងឱ្យឃើញ">Payments that do not match stand out</h3><p data-km="ការទូទាត់យឺត ឬស្ទួន ក្លាយជាករណីសម្រាប់ហិរញ្ញវត្ថុពិនិត្យ។">Late or duplicate payments become a case for finance to review.</p></div></div>
+      <div class="row"><div class="ic"><svg class="i"><use href="#shield"/></svg></div><div><h3 data-km="ការសងប្រាក់ត្រូវការការអនុម័ត">Refunds need approval</h3><p data-km="អ្នកស្នើ និងអ្នកអនុម័តមានតួនាទីផ្សេងគ្នា ហើយត្រូវការលេខកូដសុវត្ថិភាព។">Requesting and approving are separate roles, and approval takes a security code.</p></div></div>
+      <div class="row"><div class="ic"><svg class="i"><use href="#swap"/></svg></div><div><h3 data-km="ដុល្លារ និងរៀល រួមគ្នា">Dollars and riel together</h3><p data-km="អត្រាប្តូរប្រាក់កំណត់ដោយអ្នក ហើយទិន្នន័យគណនេយ្យអាចនាំចេញបាន។">You set the exchange rate, and accounting entries can be exported.</p></div></div>
+    </div>
+  </div>
+  <aside data-km="ស្លាយនេះសម្រាប់ម្ចាស់ក្រុមហ៊ុន និងហិរញ្ញវត្ថុ។ សួរថា សព្វថ្ងៃការបិទបញ្ជីប្រចាំថ្ងៃចំណាយពេលប៉ុន្មាន។ របាយការណ៍ដែលរត់ដោយប្រើម៉ោងកាត់ដូចគ្នា ផ្តល់លទ្ធផលដូចគ្នា ដូច្នេះមនុស្សពីរនាក់មិនជជែកគ្នាលើលេខពីរផ្សេងគ្នា។">This slide is for the owner and the finance lead. Ask how long closing the day takes them now. A report run again with the same cutoff time gives the same result, so two people never argue over two versions of a number.</aside>
+</section>
+
+<!-- 9 -->
+<section class="slide">
+  <h2 data-km="ហេតុអ្វីអ្នកអាចទុកចិត្ត OBRS">Why you can rely on OBRS</h2>
+  <div class="fill trust">
+    <div class="card"><div class="ic"><svg class="i"><use href="#seat"/></svg></div><h3 data-km="កៅអីមួយ អ្នកទិញម្នាក់">One seat, one buyer</h3><p data-km="កៅអីត្រូវបានពិនិត្យម្តងទៀតនៅពេលលក់ មិនថាលក់អនឡាញ ឬនៅបញ្ជរ។">The seat is checked again at the moment of sale, online or at the counter.</p></div>
+    <div class="card"><div class="ic"><svg class="i"><use href="#lock"/></svg></div><h3 data-km="សិទ្ធិត្រឹមត្រូវ សម្រាប់មនុស្សត្រឹមត្រូវ">The right access for each person</h3><p data-km="តួនាទីបុគ្គលិក ១១ ហើយតួនាទីសំខាន់ៗត្រូវបញ្ចូលលេខកូដទីពីរពេលចូល។">11 staff roles, and sensitive ones need a second code to sign in.</p></div>
+    <div class="card"><div class="ic"><svg class="i"><use href="#list"/></svg></div><h3 data-km="កំណត់ត្រាអចិន្ត្រៃយ៍">A permanent record</h3><p data-km="ដឹងថាអ្នកណាធ្វើអ្វី និងនៅពេលណា។">See who did what, and when.</p></div>
+    <div class="card"><div class="ic"><svg class="i"><use href="#save"/></svg></div><h3 data-km="បម្រុងទុកស្វ័យប្រវត្តិ">Automatic backups</h3><p data-km="ទិន្នន័យត្រូវបានចម្លងទុកជាប្រចាំ។">Your data is copied on a schedule.</p></div>
+    <div class="card"><div class="ic"><svg class="i"><use href="#globe"/></svg></div><h3 data-km="ខ្មែរ អង់គ្លេស ចិន">Khmer, English, Chinese</h3><p data-km="សម្រាប់អតិថិជន និងបុគ្គលិក។">For customers and staff alike.</p></div>
+  </div>
+  <aside data-km="កុំសន្យាភាគរយនៃម៉ោងដំណើរការ។ ឯកសារមានគោលដៅដែលបានស្នើ (ឧទាហរណ៍ ៩៩,៩%) ប៉ុន្តែត្រូវបញ្ជាក់ជាមួយអតិថិជន និងវាស់វែងក្នុងការសាកល្បង។ សម្រាប់អ្នកបច្ចេកទេស៖ ទិន្នន័យរបស់ក្រុមហ៊ុននីមួយៗត្រូវបានញែកដាច់ពីគ្នា។">Do not promise an uptime percentage. The specification contains proposed targets, such as 99.9%, but they must be agreed with each customer and measured in a pilot. For technical listeners: each company’s data is kept apart from every other company’s.</aside>
+</section>
+
+<!-- 10 -->
+<section class="slide">
+  <h2 data-km="សមស្របនឹងទំហំក្រុមហ៊ុនរបស់អ្នក">Fits the way your company runs</h2>
+  <div class="fill use">
+    <div class="card pax"><div class="ic"><svg class="i"><use href="#bus"/></svg></div><h3 data-km="ក្រុមហ៊ុនមានស្ថានីយ៍មួយ">One terminal</h3><p data-km="ចាប់ផ្តើមលក់អនឡាញ ដោយរក្សាបញ្ជរដដែល។">Start selling online and keep your counter.</p>
+      <ul><li><svg class="i"><use href="#ok"/></svg><span data-km="គេហទំព័រ និងបញ្ជរ ប្រើកៅអីតែមួយ">Website and counter share the same seats</span></li><li><svg class="i"><use href="#ok"/></svg><span data-km="ភ្ញៀវទិញបានដោយមិនបាច់មានគណនី">Customers can buy without an account</span></li></ul></div>
+    <div class="card"><div class="ic"><svg class="i"><use href="#map"/></svg></div><h3 data-km="ក្រុមហ៊ុនមានស្ថានីយ៍ច្រើន">Several stations</h3><p data-km="ស្ថានីយ៍នីមួយៗដំណើរការខ្លួនឯង ការិយាល័យកណ្តាលឃើញទាំងអស់។">Each station runs its day, head office sees it all.</p>
+      <ul><li><svg class="i"><use href="#ok"/></svg><span data-km="ថតប្រាក់ និងប្រធាន សម្រាប់ស្ថានីយ៍នីមួយៗ">Own cash drawers and supervisor per station</span></li><li><svg class="i"><use href="#ok"/></svg><span data-km="ឡើង និងចុះតាមចំណតកណ្តាលផ្លូវ">Passengers can join and leave at stops on the way</span></li></ul></div>
+    <div class="card"><div class="ic"><svg class="i"><use href="#users"/></svg></div><h3 data-km="ក្រុមហ៊ុនច្រើន">A group of companies</h3><p data-km="ដំឡើងតែមួយ ប្រើបានច្រើនក្រុមហ៊ុន។">One installation can serve several operators.</p>
+      <ul><li><svg class="i"><use href="#ok"/></svg><span data-km="ទិន្នន័យក្រុមហ៊ុននីមួយៗ ញែកដាច់ពីគ្នា">Each company’s data stays separate</span></li><li><svg class="i"><use href="#ok"/></svg><span data-km="ប្រើលើ cloud ឬម៉ាស៊ីនមេរបស់អ្នក">Runs in the cloud or on your own server</span></li></ul></div>
+  </div>
+  <aside data-km="ចំណាយពេលលើជួរឈរដែលត្រូវនឹងភ្ញៀវ។ បើគេសួរពីអ្វីដែលមិនទាន់មាន៖ ការបន្តរថយន្ត (connections) ការដឹកទំនិញ ការថែទាំយានយន្ត និងការតាមដាន GPS មិនស្ថិតក្នុងជំនាន់ទី ១ ទេ។ គេហទំព័រសាធារណៈមួយបង្ហាញក្រុមហ៊ុនមួយ។">Spend your time on the column that matches the audience. If asked what is not included: connecting trips, parcel freight, vehicle maintenance and GPS tracking are not part of version 1. The public booking site shows one company, so discuss setup with a group before promising more.</aside>
+</section>
+
+<!-- 11 -->
+<section class="slide screens">
+  <h2 data-km="មើលប្រព័ន្ធដំណើរការ">See it in action</h2>
+  <div class="fill">
+    <div class="thumbs" id="thumbs">
+      <button data-src="booking-site" aria-pressed="true" data-cap="Customers search and book here" data-cap-km="អតិថិជនស្វែងរក និងកក់នៅទីនេះ" data-km="គេហទំព័រកក់សំបុត្រ">Booking website</button>
+      <button data-src="dashboard" aria-pressed="false" data-cap="Sales, bookings and departures at a glance" data-cap-km="ការលក់ ការកក់ និងជើងចេញដំណើរ ក្នុងមួយភ្លែត" data-km="ផ្ទាំងគ្រប់គ្រង">Director’s dashboard</button>
+      <button data-src="counter-sales" aria-pressed="false" data-cap="Walk-in sales with a live seat map" data-cap-km="លក់នៅបញ្ជរ ជាមួយប្លង់កៅអីផ្ទាល់" data-km="បញ្ជរលក់សំបុត្រ">Ticket counter</button>
+      <button data-src="service-planner" aria-pressed="false" data-cap="Routes, seat maps and timetables" data-cap-km="ផ្លូវ ប្លង់កៅអី និងកាលវិភាគ" data-km="ផែនការសេវា">Service planning</button>
+      <button data-src="supervisor-desk" aria-pressed="false" data-cap="Cash closings, delays and refunds" data-cap-km="ការបិទបេឡា ការយឺត និងការសងប្រាក់" data-km="ប្រធានស្ថានីយ៍">Station supervisor</button>
+    </div>
+    <figure class="shot"><img src="screens/booking-site.jpg" data-shot="booking-site" alt=""><img src="screens/dashboard.jpg" data-shot="dashboard" alt="" hidden><img src="screens/counter-sales.jpg" data-shot="counter-sales" alt="" hidden><img src="screens/service-planner.jpg" data-shot="service-planner" alt="" hidden><img src="screens/supervisor-desk.jpg" data-shot="supervisor-desk" alt="" hidden><figcaption><span id="cap"></span> · <span data-km="ទិន្នន័យសាកល្បង">demonstration data</span></figcaption></figure>
+    <!-- Save a phone screenshot as screens/mobile-app.png and it appears here by itself -->
+    <div class="slot"><svg class="i"><use href="#phone"/></svg><span data-km="ដាក់រូបថតអេក្រង់កម្មវិធីទូរសព្ទនៅទីនេះ">Mobile app screenshot goes here</span><code>screens/mobile-app.png</code><img src="screens/mobile-app.png" alt="" onerror="this.remove()"></div>
+  </div>
+  <aside data-km="ចុចឈ្មោះនៅខាងឆ្វេងដើម្បីប្តូររូប ឬប្តូរទៅប្រព័ន្ធសាកល្បងផ្ទាល់។ លំដាប់ល្អ៖ កក់លើគេហទំព័រ ស្កេននៅច្រក រួចបង្ហាញផ្ទាំងគ្រប់គ្រង។ តួលេខក្នុងរូបជាទិន្នន័យសាកល្បង មិនមែនអតិថិជនពិតទេ។">Click a name on the left to change the picture, or switch to the live demo here. A good order: book on the website, scan at the gate, then show the dashboard. The figures in the pictures are demonstration data, not a real customer’s results.</aside>
+</section>
+
+<!-- 12 -->
+<section class="slide navy next">
+  <h2 data-km="កៅអីលក់តែម្តង។ ប្រាក់ត្រូវគ្នា។ ដំណើរកាន់តែរលូន។">Seats sold once. Money that matches. Smoother departures.</h2>
+  <div class="fill">
+    <ol>
+      <li><div><h3 data-km="មើលការសាកល្បងផ្ទាល់">See a live demo</h3><p data-km="ដើរតាមមួយថ្ងៃពេញ៖ ការលក់ ការឡើងរថយន្ត និងការបិទបេឡា។">Walk through one full business day: selling, boarding and closing the till.</p></div></li>
+      <li><div><h3 data-km="រៀបចំជាមួយផ្លូវរបស់អ្នក">Set it up with your routes</h3><p data-km="ស្ថានីយ៍ រថយន្ត កាលវិភាគ តម្លៃ និងបុគ្គលិករបស់អ្នក។">Your stations, buses, timetable, fares and staff.</p></div></li>
+      <li><div><h3 data-km="ចាប់ផ្តើមលក់">Start selling</h3><p data-km="ភ្ជាប់សេវាទូទាត់ និងសារ ពិនិត្យចុងក្រោយ រួចបើកដំណើរការ។">Connect payments and messages, do the final check, and open.</p></div></li>
+    </ol>
+    <div class="cta">
+      <h3 data-km="ត្រៀមខ្លួនមើលហើយឬនៅ?">Ready to see it?</h3><p data-km="យើងនឹងបង្ហាញ OBRS ជាមួយផ្លូវមួយរបស់អ្នក។">We will show you OBRS using one of your own routes.</p>
+      <a class="btn" data-mail><svg class="i"><use href="#cal"/></svg><span data-km="កំណត់ពេលមើលការសាកល្បង">Schedule a live demo</span></a>
+      <dl><div><svg class="i"><use href="#mail"/></svg><dd data-cfg="email"></dd></div><div><svg class="i"><use href="#phone"/></svg><dd data-cfg="phone"></dd></div></dl>
+    </div>
+  </div>
+  <aside data-km="បញ្ចប់ដោយសំណើច្បាស់លាស់មួយ៖ កំណត់កាលបរិច្ឆេទសម្រាប់ការសាកល្បង មុនពេលចាកចេញ។ សុំផ្លូវមួយ និងតារាងតម្លៃមួយពីគេ ដើម្បីរៀបចំការសាកល្បងឱ្យដូចការងារពិតរបស់គេ។">End with one clear request: agree on a date for the demo before you leave the room. Ask for one route and one fare list, so the demo looks like their own business.</aside>
+</section>
+
+<div id="lang" role="group" aria-label="Language"><button data-l="en" lang="en" aria-label="English">EN</button><button data-l="km" lang="km" aria-label="ភាសាខ្មែរ">KH</button></div>
+<nav id="nav" aria-label="Slides"><button id="prev" aria-label="Previous slide"><svg class="i"><use href="#prev"/></svg></button><div id="route"><i></i></div><span id="count" aria-live="polite"></span><button id="next" aria-label="Next slide"><svg class="i"><use href="#nxt"/></svg></button></nav>
+</main>
+<div id="notes" hidden></div>
+
+<script>
+/* ---------- EDIT THESE BEFORE PRESENTING ---------- */
+const CONFIG = {
+  presenter: {en: '[Presenter name]', km: '[ឈ្មោះអ្នកធ្វើបទបង្ហាញ]'},
+  role:      {en: '[Job title, company]', km: '[តួនាទី ក្រុមហ៊ុន]'},
+  email: '[sales email]',
+  phone: '[phone number]',
+};
+/* -------------------------------------------------- */
+const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const slides = $$('.slide'), notes = $('#notes'), route = $('#route'), stage = $('#stage');
+let at = 0, lang = 'en';
+
+$$('[data-km]').forEach(e => e.dataset.en = e.textContent);
+slides.forEach((s, i) => {
+  const b = document.createElement('button');
+  b.onclick = () => go(i);
+  route.append(b);
+});
+const stops = $$('button', route);
+
+function text() {
+  document.documentElement.lang = lang;
+  $$('[data-km]').forEach(e => e.textContent = e.dataset[lang]);
+  $$('[data-cfg]').forEach(e => { const v = CONFIG[e.dataset.cfg]; e.textContent = v[lang] ?? v; });
+  $$('#lang button').forEach(b => b.setAttribute('aria-pressed', b.dataset.l === lang));
+  stops.forEach((b, i) => b.title = $('h1,h2', slides[i]).textContent);
+  stops.forEach(b => b.setAttribute('aria-label', b.title));
+  caption();
+}
+function caption() {
+  const b = $('#thumbs [aria-pressed=true]');
+  $('#cap').textContent = lang === 'km' ? b.dataset.capKm : b.dataset.cap;
+  $$('[data-shot]').forEach(i => { i.hidden = i.dataset.shot !== b.dataset.src; i.alt = b.textContent; });
+}
+function show() {
+  slides.forEach((s, i) => s.classList.toggle('on', i === at));
+  document.body.classList.toggle('dark', slides[at].classList.contains('navy'));
+  stops.forEach((b, i) => { b.className = i < at ? 'past' : i === at ? 'now' : ''; b.toggleAttribute('aria-current', i === at); });
+  route.style.setProperty('--p', at / (slides.length - 1));
+  $('#count').textContent = `${at + 1} / ${slides.length}`;
+  $('#prev').disabled = at === 0; $('#next').disabled = at === slides.length - 1;
+  const n = $('aside', slides[at]);
+  notes.innerHTML = '<b></b><span></span>';
+  $('b', notes).textContent = lang === 'km' ? 'កំណត់ចំណាំអ្នកធ្វើបទបង្ហាញ (S ដើម្បីបិទ)' : 'Speaker notes (S to close)';
+  $('span', notes).textContent = n.textContent;
+  fit();
+}
+function fit() {
+  const small = innerWidth < 900;
+  document.body.classList.toggle('small', small);
+  if (small) return;
+  const w = innerWidth, h = innerHeight - (notes.hidden ? 0 : notes.offsetHeight), k = Math.min(w / 1280, h / 720);
+  stage.style.transform = `translate(${-640 * k}px, ${(h - 720 * k) / 2}px) scale(${k})`;
+}
+function go(i) {
+  at = Math.max(0, Math.min(slides.length - 1, i));
+  history.replaceState(null, '', '#' + (at + 1));
+  slides[at].scrollTop = 0;
+  show();
+}
+function setLang(l) { lang = l; try { localStorage.setItem('obrs-deck-lang', l); } catch {} text(); show(); }
+
+$('#prev').onclick = () => go(at - 1);
+$('#next').onclick = () => go(at + 1);
+$$('#lang button').forEach(b => b.onclick = () => setLang(b.dataset.l));
+$$('#thumbs button').forEach(b => b.onclick = () => {
+  $$('#thumbs button').forEach(x => x.setAttribute('aria-pressed', x === b));
+  caption();
+});
+addEventListener('keydown', e => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const k = e.key, onButton = e.target.closest('button,a');
+  if (['ArrowRight', 'ArrowDown', 'PageDown'].includes(k) || (k === ' ' && !onButton)) { e.preventDefault(); go(at + 1); }
+  else if (['ArrowLeft', 'ArrowUp', 'PageUp'].includes(k)) { e.preventDefault(); go(at - 1); }
+  else if (k === 'Home') go(0);
+  else if (k === 'End') go(slides.length - 1);
+  else if (e.code === 'KeyS') { notes.hidden = !notes.hidden; fit(); }   // e.code also works with a Khmer keyboard
+  else if (e.code === 'KeyL') setLang(lang === 'en' ? 'km' : 'en');
+  else if (e.code === 'KeyF') document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.();
+});
+let x0 = null, y0 = 0;
+addEventListener('touchstart', e => { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }, {passive: true});
+addEventListener('touchend', e => {
+  const t = e.changedTouches[0], dx = t.clientX - x0;
+  if (Math.abs(dx) > 60 && Math.abs(dx) > 2 * Math.abs(t.clientY - y0)) go(at + (dx < 0 ? 1 : -1));
+}, {passive: true});
+addEventListener('resize', fit);
+addEventListener('hashchange', () => { const n = parseInt(location.hash.slice(1)); if (n) go(n - 1); });
+addEventListener('beforeprint', () => document.body.classList.remove('small', 'dark'));
+addEventListener('afterprint', show);
+
+/* Decoration that looks like a QR code; it does not scan */
+let cells = '', seed = 7;
+const eye = (x, y) => [[0, 0], [14, 0], [0, 14]].some(([a, b]) => x >= a - 1 && x < a + 8 && y >= b - 1 && y < b + 8);
+for (let y = 0; y < 21; y++) for (let x = 0; x < 21; x++) { seed = (seed * 16807) % 2147483647; if (!eye(x, y) && seed % 2) cells += `M${x} ${y}h1v1h-1z`; }
+for (const [a, b] of [[0, 0], [14, 0], [0, 14]]) cells += `M${a} ${b}h7v7h-7zM${a + 1} ${b + 1}v5h5v-5zM${a + 2} ${b + 2}h3v3h-3z`;
+$('#qrart').innerHTML = `<path fill="#0f1b33" d="${cells}"/>`;
+
+if (/@/.test(CONFIG.email)) $('[data-mail]').href = 'mailto:' + CONFIG.email + '?subject=OBRS%20demo';
+const ask = new URLSearchParams(location.search).get('lang');
+try { lang = ask || localStorage.getItem('obrs-deck-lang') || 'en'; } catch { lang = ask || 'en'; }
+if (lang !== 'km') lang = 'en';
+text();
+go((parseInt(location.hash.slice(1)) || 1) - 1);
+document.fonts?.ready.then(fit);
+</script>
+</body>
+</html>
