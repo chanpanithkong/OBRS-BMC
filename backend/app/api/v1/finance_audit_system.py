@@ -26,7 +26,12 @@ from app.core.deps import (
 from app.core.exceptions import conflict, forbidden, not_found, unprocessable
 from app.core.rbac import ACTION_FLAGS, DEFAULT_RBAC_MATRIX, MODULES, ROLE_DEFINITIONS
 from app.core.security import utc_now
-from app.services.gateway_service import check_gateways_health, check_redis_health
+from app.services.gateway_service import check_gateways_health, check_redis_health, send_telegram_message
+from app.services.telegram_service import (
+    ALL_TELEGRAM_CATEGORIES,
+    enabled_telegram_categories,
+    is_telegram_configured,
+)
 from app.models import (
     Attachment,
     AuditEvent,
@@ -1125,8 +1130,79 @@ async def get_system_health(
                 "status": "healthy",
                 "email_mode": "smtp_live" if settings.SMTP_HOST.strip() else "simulated_outbox",
                 "sms_mode": "sms_webhook_live" if settings.SMS_WEBHOOK_URL.strip() else "simulated_outbox",
+                "telegram_mode": "telegram_live" if is_telegram_configured() else "simulated_outbox",
             },
         },
+    }
+
+
+@router.get("/settings/telegram")
+async def get_telegram_settings(
+    ctx: PrincipalContext = Depends(require_permission("IAM", "view")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Return Telegram group bot alert configuration, active categories, and recent Telegram outbox deliveries."""
+    recent = (
+        await db.execute(
+            select(Message)
+            .where(Message.tenant_id == ctx.tenant_id, Message.channel == "telegram")
+            .order_by(Message.created_at.desc())
+            .limit(15)
+        )
+    ).scalars().all()
+    configured = is_telegram_configured()
+    return {
+        "configured": configured,
+        "mode": "telegram_live" if configured else "simulated_outbox",
+        "chat_id": settings.TELEGRAM_CHAT_ID.strip() or None,
+        "thread_id": settings.TELEGRAM_THREAD_ID.strip() or None,
+        "enabled_events": enabled_telegram_categories(),
+        "all_events": list(ALL_TELEGRAM_CATEGORIES),
+        "recent_messages": [serialize_model(m) for m in recent],
+    }
+
+
+@router.post("/settings/telegram/test")
+async def send_telegram_test(
+    payload: dict[str, Any] = Body(default={}),
+    ctx: PrincipalContext = Depends(require_permission("IAM", "manage")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Send a test activity alert to the configured Telegram group and record the delivery outcome in the outbox."""
+    from html import escape
+    from app.services.messaging_service import delivery_outcome
+
+    custom_text = str(payload.get("message") or "").strip()
+    chat_override = str(payload.get("chat_id") or "").strip() or None
+    thread_override = str(payload.get("thread_id") or "").strip() or None
+    target_chat = chat_override or settings.TELEGRAM_CHAT_ID.strip() or "telegram:simulated"
+
+    body = (
+        f"✅ <b>OBRS · Telegram Group Test</b>\n"
+        f"<b>Triggered by:</b> <code>{escape(ctx.actor_ref)}</code>\n"
+        f"<b>Note:</b> {escape(custom_text or 'Operational activity and log alerts are connected.')}"
+    )
+    result = await send_telegram_message(text=body, chat_id=chat_override, thread_id=thread_override)
+    state = delivery_outcome(result)
+
+    msg = Message(
+        tenant_id=ctx.tenant_id,
+        created_by=ctx.actor_ref,
+        purpose_code="TELEGRAM_TEST",
+        channel="telegram",
+        operation_key=f"tg:test:{uuid.uuid4().hex[:12]}",
+        delivery_state=state,
+        recipient=target_chat,
+        body_preview=body,
+    )
+    db.add(msg)
+    await db.commit()
+    return {
+        "delivered": bool(result.get("delivered")),
+        "mode": result.get("mode"),
+        "delivery_state": state,
+        "error": result.get("error"),
+        "message_id": str(msg.id),
     }
 
 

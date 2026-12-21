@@ -112,6 +112,12 @@ async def notify_roles(
                 link_url=link_url,
             )
         )
+    try:
+        from app.services.telegram_service import queue_telegram_alert
+
+        queue_telegram_alert(db, tenant_id, title=title, body=body, severity=severity, link_url=link_url)
+    except Exception:
+        pass
 
 
 async def _promotional_consent_withdrawn(db: AsyncSession, msg: Message) -> bool:

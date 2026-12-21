@@ -51,6 +51,12 @@ async def _alert(
             link_url=link_url,
         )
     )
+    try:
+        from app.services.telegram_service import queue_telegram_alert
+
+        queue_telegram_alert(db, tenant_id, title=title, body=body, severity="danger", link_url=link_url)
+    except Exception:
+        pass
     return True
 
 

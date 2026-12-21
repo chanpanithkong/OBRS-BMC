@@ -34,6 +34,10 @@ class Settings(BaseSettings):
     SMTP_FROM: str = "noreply@obrs.kh"
     SMS_WEBHOOK_URL: str = ""
     SMS_API_KEY: str = ""
+    TELEGRAM_BOT_TOKEN: str = ""
+    TELEGRAM_CHAT_ID: str = ""
+    TELEGRAM_THREAD_ID: str = ""
+    TELEGRAM_EVENTS: str = "bookings,payments,boarding,disruptions,finance,security,alerts"
 
     DEFAULT_TIMEZONE: str = "Asia/Phnom_Penh"
     DEFAULT_LOCALE: str = "en"

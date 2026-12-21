@@ -71,6 +71,7 @@ async def record_audit_event(
     reason_text: str | None = None,
     metadata: dict[str, Any] | None = None,
 ) -> AuditEvent:
+    sanitized = sanitize_audit_metadata(metadata)
     ev = AuditEvent(
         tenant_id=tenant_id,
         created_by=actor_ref,
@@ -79,9 +80,23 @@ async def record_audit_event(
         target_ref=target_ref,
         occurred_at=utc_now(),
         reason_text=reason_text,
-        metadata_json=sanitize_audit_metadata(metadata),
+        metadata_json=sanitized,
     )
     db.add(ev)
+    try:
+        from app.services.telegram_service import queue_telegram_for_audit
+
+        queue_telegram_for_audit(
+            db,
+            tenant_id=tenant_id,
+            actor_ref=actor_ref,
+            event_type=event_type,
+            target_ref=target_ref,
+            reason_text=reason_text,
+            metadata=sanitized,
+        )
+    except Exception:
+        pass
     return ev
 
 

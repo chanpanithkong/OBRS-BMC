@@ -95,6 +95,10 @@ services:
       CORS_ORIGINS: http://localhost:3000,http://localhost:3001,http://localhost:8080,http://localhost:8081
       ENVIRONMENT: development
       AUTO_SEED: "true"
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      TELEGRAM_THREAD_ID: ${TELEGRAM_THREAD_ID:-}
+      TELEGRAM_EVENTS: ${TELEGRAM_EVENTS:-bookings,payments,boarding,disruptions,finance,security,alerts}
     volumes:
       - pg_backups:/backups:ro
       - artifacts:/data/artifacts
@@ -122,6 +126,10 @@ services:
       REDIS_URL: redis://redis:6379/0
       MINIO_ENDPOINT: http://minio:9000
       ENVIRONMENT: development
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      TELEGRAM_THREAD_ID: ${TELEGRAM_THREAD_ID:-}
+      TELEGRAM_EVENTS: ${TELEGRAM_EVENTS:-bookings,payments,boarding,disruptions,finance,security,alerts}
     volumes:
       - artifacts:/data/artifacts
 

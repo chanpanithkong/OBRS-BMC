@@ -11,6 +11,7 @@ import {
   FileSearch,
   Globe2,
   Save,
+  Send,
   Settings,
   Shield,
   Upload,
@@ -57,6 +58,9 @@ export default function SettingsWorkspacePage() {
   const [vehicles, setVehicles] = useState<any[]>([]);
   const [operatorsList, setOperatorsList] = useState<any[]>([]);
   const [audits, setAudits] = useState<any[]>([]);
+  const [telegramCfg, setTelegramCfg] = useState<any | null>(null);
+  const [telegramTestNote, setTelegramTestNote] = useState("");
+  const [sendingTelegram, setSendingTelegram] = useState(false);
 
   const [profileForm, setProfileForm] = useState({
     display_name: "",
@@ -99,7 +103,41 @@ export default function SettingsWorkspacePage() {
     apiFetch("/vehicles?page_size=30").then((r) => setVehicles(r.items || [])).catch(() => {});
     apiFetch("/operators?page_size=20").then((r) => setOperatorsList(r.items || [])).catch(() => {});
     apiFetch("/audit-events?page_size=40").then((r) => setAudits(r.items || [])).catch(() => {});
+    apiFetch("/settings/telegram").then(setTelegramCfg).catch(() => {});
   }, []);
+
+  const sendTelegramTest = async () => {
+    setSendingTelegram(true);
+    setBanner(null);
+    try {
+      const res = await apiFetch("/settings/telegram/test", {
+        method: "POST",
+        body: JSON.stringify({ message: telegramTestNote.trim() || undefined }),
+      });
+      const [tg, msgRes] = await Promise.all([
+        apiFetch("/settings/telegram").catch(() => null),
+        apiFetch("/messages?page_size=30").catch(() => null),
+      ]);
+      if (tg) setTelegramCfg(tg);
+      if (msgRes) setMessages(msgRes.items || []);
+      if (res.delivered) {
+        setTelegramTestNote("");
+        setBanner({
+          tone: "success",
+          text:
+            res.mode === "telegram_live"
+              ? tr("Test message delivered to Telegram group")
+              : tr("Simulated Telegram test recorded in outbox (configure TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID for live delivery)"),
+        });
+      } else {
+        setBanner({ tone: "danger", text: res.error || tr("Telegram delivery failed") });
+      }
+    } catch (err: any) {
+      setBanner({ tone: "danger", text: err?.message || tr("Telegram delivery failed") });
+    } finally {
+      setSendingTelegram(false);
+    }
+  };
 
   const saveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -449,53 +487,133 @@ export default function SettingsWorkspacePage() {
           )}
 
           {tab === "notifications" && (
-            <Section
-              title="Service & Disruption Message Outbox"
-              description="Deduplicated notification outbox isolated from checkout confirmation"
-              flush
-              actions={
-                <Button variant="outline" size="sm" onClick={() => router.push("/ops/messages")}>
-                  {tr("Open Outbox")}
-                </Button>
-              }
-            >
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead>
-                    <tr>
-                      <Th>Purpose</Th>
-                      <Th>Channel</Th>
-                      <Th>State</Th>
-                      <Th>Preview</Th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border">
-                    {messages.length === 0 ? (
-                      <tr>
-                        <td colSpan={4}>
-                          <TableEmpty message="No messages queued" />
-                        </td>
-                      </tr>
-                    ) : (
-                      messages.map((m) => (
-                        <tr key={m.id}>
-                          <td className="px-4 py-2.5">
-                            <Badge tone="info">{m.purpose_code}</Badge>
-                          </td>
-                          <td className="px-4 py-2.5 uppercase">{m.channel}</td>
-                          <td className="px-4 py-2.5">
-                            <Badge tone={statusToTone(m.delivery_state)} dot>
-                              {trStatus(m.delivery_state)}
-                            </Badge>
-                          </td>
-                          <td className="khmer-safe px-4 py-2.5 text-muted-fg">{m.body_preview}</td>
-                        </tr>
-                      ))
+            <div className="space-y-6">
+              <Section
+                title="Telegram Group Activity & Log Alerts"
+                description="Stream bookings, payments, boarding, disruptions, finance, and security events to your operations Telegram group"
+                actions={
+                  <Badge tone={telegramCfg?.configured ? "success" : "warning"} dot>
+                    {telegramCfg?.configured ? tr("Live Bot Connected") : tr("Simulated Outbox")}
+                  </Badge>
+                }
+              >
+                <div className="grid gap-4 md:grid-cols-3">
+                  <div className="rounded-xl border border-border bg-muted/40 p-3.5">
+                    <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-fg">
+                      {tr("Target Group Chat ID")}
+                    </div>
+                    <div className="mt-1 font-mono text-sm font-bold text-fg">
+                      {telegramCfg?.chat_id || tr("Not configured")}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-border bg-muted/40 p-3.5">
+                    <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-fg">
+                      {tr("Forum Topic Thread")}
+                    </div>
+                    <div className="mt-1 font-mono text-sm font-bold text-fg">
+                      {telegramCfg?.thread_id || tr("Main group chat")}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-border bg-muted/40 p-3.5">
+                    <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-fg">
+                      {tr("Delivery Mode")}
+                    </div>
+                    <div className="mt-1 font-mono text-sm font-bold text-fg">
+                      {telegramCfg?.mode || "simulated_outbox"}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mt-4">
+                  <div className="mb-2 text-xs font-semibold text-muted-fg">{tr("Active Activity Categories")}</div>
+                  <div className="flex flex-wrap gap-2">
+                    {(telegramCfg?.all_events || ["bookings", "payments", "boarding", "disruptions", "finance", "security", "alerts"]).map(
+                      (ev: string) => {
+                        const active = (telegramCfg?.enabled_events || []).includes(ev);
+                        return (
+                          <Badge key={ev} tone={active ? "info" : "neutral"} dot={active}>
+                            {ev.toUpperCase()}
+                          </Badge>
+                        );
+                      }
                     )}
-                  </tbody>
-                </table>
-              </div>
-            </Section>
+                  </div>
+                </div>
+
+                <div className="mt-4 flex flex-col gap-3 rounded-xl border border-border bg-muted/30 p-3.5 sm:flex-row sm:items-end">
+                  <div className="flex-1">
+                    <FieldLabel>Test Message Note</FieldLabel>
+                    <Input
+                      value={telegramTestNote}
+                      onChange={(e) => setTelegramTestNote(e.target.value)}
+                      placeholder={tr("Optional note to verify Telegram group delivery")}
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    disabled={sendingTelegram}
+                    onClick={sendTelegramTest}
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                    {sendingTelegram ? tr("Sending...") : tr("Send Test to Telegram")}
+                  </Button>
+                </div>
+
+                <p className="mt-3 text-xs text-muted-fg">
+                  {tr("Configure TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, and optional TELEGRAM_THREAD_ID in your deployment .env file to enable live Telegram Bot API delivery.")}
+                </p>
+              </Section>
+
+              <Section
+                title="Service & Disruption Message Outbox"
+                description="Deduplicated notification outbox isolated from checkout confirmation"
+                flush
+                actions={
+                  <Button variant="outline" size="sm" onClick={() => router.push("/ops/messages")}>
+                    {tr("Open Outbox")}
+                  </Button>
+                }
+              >
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr>
+                        <Th>Purpose</Th>
+                        <Th>Channel</Th>
+                        <Th>State</Th>
+                        <Th>Preview</Th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {messages.length === 0 ? (
+                        <tr>
+                          <td colSpan={4}>
+                            <TableEmpty message="No messages queued" />
+                          </td>
+                        </tr>
+                      ) : (
+                        messages.map((m) => (
+                          <tr key={m.id}>
+                            <td className="px-4 py-2.5">
+                              <Badge tone="info">{m.purpose_code}</Badge>
+                            </td>
+                            <td className="px-4 py-2.5 uppercase">{m.channel}</td>
+                            <td className="px-4 py-2.5">
+                              <Badge tone={statusToTone(m.delivery_state)} dot>
+                                {trStatus(m.delivery_state)}
+                              </Badge>
+                            </td>
+                            <td className="khmer-safe px-4 py-2.5 text-muted-fg">{m.body_preview}</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </Section>
+            </div>
           )}
 
           {tab === "fleet" && (

@@ -141,9 +141,63 @@ async def deliver_outbound_message(
         except Exception as exc:
             return {"mode": "sms_fallback_outbox", "delivered": False, "error": str(exc)}
 
+    if ch == "telegram":
+        return await send_telegram_message(
+            text=body,
+            chat_id=recipient.strip() or settings.TELEGRAM_CHAT_ID.strip(),
+            thread_id=settings.TELEGRAM_THREAD_ID.strip() or None,
+        )
+
     # Without a gateway nothing leaves the system. That is fine for a demo, but production must see a failure.
     if settings.ENVIRONMENT == "production":
         return {"mode": "not_configured", "delivered": False, "error": f"No {ch} gateway is configured"}
+    return {"mode": "simulated_outbox", "delivered": True}
+
+
+async def send_telegram_message(
+    text: str,
+    chat_id: str | None = None,
+    thread_id: str | None = None,
+    bot_token: str | None = None,
+) -> dict[str, Any]:
+    """Send an HTML-formatted operational activity or alert message to a Telegram group via Bot API."""
+    token = (bot_token if bot_token is not None else settings.TELEGRAM_BOT_TOKEN).strip()
+    target_chat = (chat_id if chat_id is not None else settings.TELEGRAM_CHAT_ID).strip()
+    target_thread = (thread_id if thread_id is not None else settings.TELEGRAM_THREAD_ID).strip()
+
+    if token and target_chat:
+        payload: dict[str, Any] = {
+            "chat_id": target_chat,
+            "text": text[:4096],
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+        }
+        if target_thread:
+            try:
+                payload["message_thread_id"] = int(target_thread)
+            except ValueError:
+                pass
+        try:
+            async with httpx.AsyncClient(timeout=6.0) as client:
+                resp = await client.post(
+                    f"https://api.telegram.org/bot{token}/sendMessage",
+                    json=payload,
+                )
+                data = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {}
+                ok = bool(resp.is_success and data.get("ok", True))
+                result: dict[str, Any] = {
+                    "mode": "telegram_live",
+                    "delivered": ok,
+                    "http_status": resp.status_code,
+                }
+                if not ok:
+                    result["error"] = data.get("description") or f"Telegram API HTTP {resp.status_code}"
+                return result
+        except Exception as exc:
+            return {"mode": "telegram_fallback_outbox", "delivered": False, "error": str(exc)}
+
+    if settings.ENVIRONMENT == "production":
+        return {"mode": "not_configured", "delivered": False, "error": "Telegram bot token or chat ID is not configured"}
     return {"mode": "simulated_outbox", "delivered": True}
 
 
@@ -210,5 +264,15 @@ def check_gateways_health() -> dict[str, Any]:
             "mode": "sms_webhook_live" if settings.SMS_WEBHOOK_URL.strip() else "simulated_outbox",
             "configured": bool(settings.SMS_WEBHOOK_URL.strip()),
             "endpoint": settings.SMS_WEBHOOK_URL.strip() or None,
+        },
+        "telegram_bot": {
+            "mode": (
+                "telegram_live"
+                if settings.TELEGRAM_BOT_TOKEN.strip() and settings.TELEGRAM_CHAT_ID.strip()
+                else "simulated_outbox"
+            ),
+            "configured": bool(settings.TELEGRAM_BOT_TOKEN.strip() and settings.TELEGRAM_CHAT_ID.strip()),
+            "chat_id": settings.TELEGRAM_CHAT_ID.strip() or None,
+            "thread_id": settings.TELEGRAM_THREAD_ID.strip() or None,
         },
     }
