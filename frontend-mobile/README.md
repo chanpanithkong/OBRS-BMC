@@ -21,6 +21,17 @@ flutter run
 The app looks for the server at `http://10.0.2.2:8080` on an Android emulator and at `http://localhost:8080` elsewhere.
 `--dart-define=API_BASE_URL=http://192.168.1.10:8080` starts it with another address.
 
+## The first start
+
+1. **Language.** The phone's own language is already chosen.
+2. **Sign in.** A phone number or e-mail address, then the 6-digit code that is sent to it. There is no password. A new
+   customer gets an account at once and is asked for a name. **Skip for now** goes to the app without an account.
+
+This is shown once. Afterwards the same form is under **Account**, and customers who have a password can still use it.
+
+The server sends the codes. Until it has a real SMS and e-mail provider, no customer receives one: a test server shows
+the code in the app instead. The country codes in the phone field are in `lib/core/dial_codes.dart`.
+
 ## Put a test app on your own phone
 
 ```powershell

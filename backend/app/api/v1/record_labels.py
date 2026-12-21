@@ -118,7 +118,7 @@ LABEL_KINDS: dict[str, tuple[str | None, Loader]] = {
     "trips": (None, _simple(Trip, lambda r: _join(r.service_code, r.service_date))),
     "quotes": ("FAR", _simple(Quote, lambda r: _money(r.amount, r.currency))),
     "holds": ("INV", _simple(Hold, lambda r: r.doc_number)),
-    "accounts": ("CUS", _simple(Account, lambda r: r.full_name or r.email)),
+    "accounts": ("CUS", _simple(Account, lambda r: r.full_name or r.login_name)),
     "contacts": ("CUS", _simple(Contact, lambda r: mask_contact_value(r.contact_value, r.channel))),
     "travelers": ("CUS", _simple(Traveler, lambda r: r.name_display)),
     "bookings": ("BKG", _simple(Booking, lambda r: r.pnr)),

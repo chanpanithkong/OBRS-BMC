@@ -17,11 +17,17 @@ class AppState extends ChangeNotifier {
     api.onSessionEnded = _clearSession;
     final server = storage.read(_serverKey);
     if (AppConfig.canChangeServer && server != null) api.serverUrl = server;
-    lang = AppLang.values.asNameMap()[storage.read(_langKey)] ?? AppLang.en;
+    final languages = AppLang.values.asNameMap();
+    lang =
+        languages[storage.read(_langKey)] ??
+        languages[WidgetsBinding.instance.platformDispatcher.locale.languageCode] ??
+        AppLang.en;
+    welcomed = storage.read(_welcomedKey) != null;
     themeMode = ThemeMode.values.asNameMap()[storage.read(_themeKey)] ?? ThemeMode.system;
   }
 
   static const _serverKey = 'obrs_server';
+  static const _welcomedKey = 'obrs_welcomed';
   static const _langKey = 'obrs_locale';
   static const _themeKey = 'obrs_theme';
   static const _profileKey = 'obrs_profile';
@@ -35,6 +41,9 @@ class AppState extends ChangeNotifier {
 
   late AppLang lang;
   late ThemeMode themeMode;
+
+  /// False on the first start: the app then asks for the language and offers to sign in.
+  late bool welcomed;
 
   /// `passenger`, `guest` (opened one booking with a code) or null.
   String? principalType;
@@ -82,6 +91,7 @@ class AppState extends ChangeNotifier {
       await saveCheckout(null); // written by another version of the app
     }
     if (!api.hasToken) return;
+    welcomed = true; // signed in with a version that had no welcome
     final profile = storage.readJson(_profileKey);
     if (profile != null) _applyProfile(profile);
     unawaited(refreshProfile());
@@ -103,8 +113,14 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  void finishWelcome() {
+    welcomed = true;
+    unawaited(storage.write(_welcomedKey, 'yes'));
+    notifyListeners();
+  }
+
   /// Takes the answer of a sign-in or of a confirmed contact code.
-  Future<void> signIn(Json auth, {String? guestContact}) async {
+  Future<void> signIn(Json auth, {String? guestContact, String fullName = ''}) async {
     await api.setTokens(auth['access_token'] as String?, auth['refresh_token'] as String?);
     _applyProfile(
       guestContact == null
@@ -115,6 +131,17 @@ class AppState extends ChangeNotifier {
               'user': {'email': guestContact, 'full_name': guestContact},
             },
     );
+    if (fullName.isNotEmpty) {
+      try {
+        final saved = await api.patch('/accounts/${user!['id']}', {
+          'full_name': fullName,
+          'row_version': user!['row_version'],
+        });
+        user = {...user!, ...saved};
+      } on ApiException {
+        // Signed in all the same; the name is asked again when buying a ticket
+      }
+    }
     await _saveProfile();
     bookingsVersion++;
     notifyListeners();

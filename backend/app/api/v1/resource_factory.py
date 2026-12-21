@@ -348,7 +348,8 @@ async def _verified_contact_values(db: AsyncSession, ctx: PrincipalContext) -> s
     """Contacts this caller has proved they control: their verified account or their guest OTP session."""
     proved: set[str] = set()
     if ctx.passenger and ctx.passenger.verified_at:
-        proved |= {v.strip().lower() for v in (ctx.passenger.email, ctx.passenger.phone) if v}
+        phone = ctx.passenger.phone if ctx.passenger.phone_verified_at else None
+        proved |= {v.strip().lower() for v in (ctx.passenger.email, phone) if v}
     if ctx.principal_type == "guest" and ctx.session_id:
         # /auth/challenge records the contact that answered the one-time code in the session scope
         scope = (
@@ -713,6 +714,10 @@ def _register_single_resource(
                 setattr(obj, name, value)
             if slug == "contacts" and {"contact_value", "channel"} & set(changes):
                 obj.verified_at = None
+            if slug == "accounts" and "phone" in changes:
+                if ctx.passenger and not obj.email:
+                    raise unprocessable("SIGN_IN_PHONE", "You sign in with this phone number; it cannot be changed here")
+                obj.phone_verified_at = None
             if new_password:
                 obj.password_hash = hash_password(str(payload["password"]))
             await record_audit_event(

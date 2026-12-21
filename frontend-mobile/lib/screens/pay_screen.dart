@@ -39,7 +39,15 @@ class _PayScreenState extends State<PayScreen> with AppAccess {
     if (app.isPassenger) {
       final me = app.user;
       if (_checkout.travelers.first.name.isEmpty) _checkout.travelers.first.name = '${me?['full_name'] ?? ''}';
-      if (_checkout.contact.isEmpty) _checkout.contact = '${me?['email'] ?? ''}';
+      if (_checkout.contact.isEmpty && me != null) {
+        final byEmail = me['email'] != null;
+        // Proved when the account was opened or signed in to with a code; the server checks it again
+        final proof = byEmail ? me['verified_at'] : me['phone_verified_at'];
+        _checkout
+          ..contact = '${me['email'] ?? me['phone'] ?? ''}'
+          ..channel = byEmail ? 'email' : 'sms'
+          ..contactVerified = proof != null;
+      }
     }
     _names = [for (final t in _checkout.travelers) TextEditingController(text: t.name)];
     _timer = Timer.periodic(const Duration(seconds: 1), (_) => _secondsLeft.value = _countSeconds());

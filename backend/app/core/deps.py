@@ -191,7 +191,7 @@ async def get_optional_principal(
         return PrincipalContext(
             tenant_id=tenant_id,
             principal_type="passenger",
-            actor_ref=f"pax:{acct.email}",
+            actor_ref=f"pax:{acct.login_name}",
             role_code="PAX",
             session_id=sess.id,
             passenger=acct,

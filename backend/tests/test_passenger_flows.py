@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 
 from app.core.database import AsyncSessionLocal
 from app.create_operator import create_operator
-from app.models import Booking, Hold, LegInventory, Notification, Trip, TripCall
+from app.models import Account, Booking, Hold, LegInventory, Notification, Trip, TripCall
 from app.services.domain_service import publish_trip_service
 from conftest import hdr, login
 from test_srs_controls import API, _departure, _detail, _free, _guest, _hold, _pay, _quote, _reserve
@@ -333,3 +333,95 @@ async def test_counter_takes_the_difference_and_hands_over_the_new_ticket(client
     after = await _detail(client, agent, bkg["pnr"])
     assert after["unpaid_changes"] == []
     assert [i["seat_id"] for i in after["items"] if i["item_state"] == "active"] == [vip[0]["seat_id"]]
+
+
+async def _code(client: httpx.AsyncClient, contact: str) -> dict:
+    res = await client.post(f"{API}/auth/passenger/code", json={"contact": contact})
+    assert res.status_code == 200, res.text
+    return res.json()
+
+
+async def _sign_in(client: httpx.AsyncClient, contact: str) -> dict:
+    sent = await _code(client, contact)
+    res = await client.post(
+        f"{API}/auth/passenger/verify",
+        json={"challenge_id": sent["challenge_id"], "code": sent["challenge_code_preview"], "locale": "km"},
+    )
+    assert res.status_code == 200, res.text
+    return res.json()
+
+
+async def test_a_phone_code_opens_one_account_and_finds_it_again(client: httpx.AsyncClient):
+    first = await _sign_in(client, "012 999 111")
+    user = first["user"]
+    assert first["created"] and first["principal_type"] == "passenger"
+    assert (user["phone"], user["email"], user["locale"], user["has_password"]) == ("+85512999111", None, "km", False)
+
+    named = await client.patch(
+        f"{API}/accounts/{user['id']}", json={"full_name": "Sok Nita", "row_version": user["row_version"]},
+        headers=hdr(first),
+    )
+    assert named.status_code == 200, named.text
+    again = await _sign_in(client, "+855 (0)12-999-111")
+    assert not again["created"] and again["user"]["id"] == user["id"] and again["user"]["full_name"] == "Sok Nita"
+    me = (await client.get(f"{API}/auth/me", headers=hdr(again))).json()
+    assert me["user"]["phone"] == "+85512999111" and me["user"]["has_password"] is False
+
+    # The number is how this person signs in, so the form cannot change it or mark one as confirmed
+    for change in ({"phone": "+85512999222"}, {"phone_verified_at": "2026-12-20T00:00:00Z"}):
+        res = await client.patch(
+            f"{API}/accounts/{user['id']}", json={**change, "row_version": me["user"]["row_version"]}, headers=hdr(again)
+        )
+        assert res.status_code in (403, 422), res.text
+
+
+async def test_a_phone_account_books_with_its_own_number(client: httpx.AsyncClient):
+    pax = await _sign_in(client, "+85512999333")
+    dep = await _departure(client)
+    bkg = await _reserve(client, pax, dep, _free(dep, "STANDARD", 1), "+85512999333")
+    await _pay(client, pax, bkg)
+    assert (await _detail(client, pax, bkg["pnr"]))["status"] in ("confirmed", "ticketed")
+    mine = (await client.get(f"{API}/bookings", headers=hdr(pax))).json()["items"]
+    assert [b["pnr"] for b in mine] == [bkg["pnr"]]
+
+
+async def test_an_email_code_opens_the_existing_account_only_for_its_owner(client: httpx.AsyncClient):
+    auth = await _sign_in(client, "Passenger@PP01.obrs.kh")
+    assert not auth["created"] and auth["user"]["full_name"] == "Sok Dara" and auth["user"]["has_password"]
+
+    # Somebody else's account carries this number without proof: its real owner must not land in there
+    async with AsyncSessionLocal() as db:
+        seeded = (await db.execute(select(Account).where(Account.email == "passenger@pp01.obrs.kh"))).scalar_one()
+        seeded.phone = "+85512345678"
+        await db.commit()
+    other = await _sign_in(client, "012345678")
+    assert other["created"] and other["user"]["id"] != auth["user"]["id"]
+
+
+async def test_sign_in_codes_cannot_be_guessed_reused_or_swapped(client: httpx.AsyncClient):
+    sent = await _code(client, "codes@example.com")
+    body = {"challenge_id": sent["challenge_id"], "code": sent["challenge_code_preview"]}
+    assert (await client.post(f"{API}/auth/challenge", json=body)).status_code == 401
+    for _ in range(5):
+        wrong = await client.post(f"{API}/auth/passenger/verify", json={**body, "code": "000000"})
+        assert wrong.status_code == 401
+    assert (await client.post(f"{API}/auth/passenger/verify", json=body)).status_code == 429
+
+    sent = await _code(client, "codes@example.com")
+    body = {"challenge_id": sent["challenge_id"], "code": sent["challenge_code_preview"]}
+    assert (await client.post(f"{API}/auth/passenger/verify", json=body)).status_code == 200
+    assert (await client.post(f"{API}/auth/passenger/verify", json=body)).status_code == 401
+
+    guest = (
+        await client.post(f"{API}/auth/challenge", json={"contact_value": "codes@example.com", "action": "checkout"})
+    ).json()
+    body = {"challenge_id": guest["challenge_id"], "code": guest["challenge_code_preview"]}
+    assert (await client.post(f"{API}/auth/passenger/verify", json=body)).status_code == 401
+
+    for _ in range(3):
+        await _code(client, "codes@example.com")
+    blocked = await client.post(f"{API}/auth/passenger/code", json={"contact": "codes@example.com"})
+    assert blocked.status_code == 429
+    for wrong_contact in ("", "nobody", "a@b", "12"):
+        res = await client.post(f"{API}/auth/passenger/code", json={"contact": wrong_contact})
+        assert res.status_code == 422, wrong_contact

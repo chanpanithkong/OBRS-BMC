@@ -326,6 +326,90 @@ void main() {
     expect(card.width, lessThan(641));
   });
 
+  testWidgets('the first start asks for the language, then opens an account with a phone code', (tester) async {
+    final storage = MemoryStorage();
+    final fresh = AppState(
+      api: ApiClient(
+        serverUrl: 'http://test',
+        storage: storage,
+        client: MockClient((r) async {
+          sent.add(r);
+          final path = r.url.path.replaceFirst('/api/v1', '');
+          final account = {'id': 'a1', 'row_version': 1, 'phone': '+85512345678', 'has_password': false};
+          final result = switch (path) {
+            '/auth/passenger/code' => {'challenge_id': 'c1', 'contact': '+85512345678'},
+            '/auth/passenger/verify' => {
+              'access_token': 'new',
+              'refresh_token': 'r',
+              'principal_type': 'passenger',
+              'user': account,
+            },
+            '/accounts/a1' => {...account, 'full_name': 'Sok Nita'},
+            '/auth/me' => {
+              'principal_type': 'passenger',
+              'user': {...account, 'full_name': 'Sok Nita'},
+            },
+            _ => {'items': <Object>[]},
+          };
+          return http.Response.bytes(utf8.encode(jsonEncode(result)), 200);
+        }),
+      ),
+      storage: storage,
+      translations: app.translations,
+    );
+    sent.clear();
+    tester.view
+      ..physicalSize = const Size(360, 1400)
+      ..devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(ObrsApp(state: fresh));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('ភាសាខ្មែរ'));
+    await tester.pumpAndSettle();
+    expect(fresh.lang, AppLang.km);
+    await tester.tap(find.text('English'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField), '012 345 678');
+    await tester.tap(find.text('Send Code'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(bodyOf('/auth/passenger/code')['contact'], '+85512345678');
+    await tester.enterText(find.byType(TextField), '123456');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(bodyOf('/auth/passenger/verify'), containsPair('code', '123456'));
+    expect(fresh.signedIn, isFalse);
+    // Skipping now would lose the account that was just opened
+    expect(find.text('Skip for now'), findsNothing);
+
+    await tester.enterText(find.byType(TextField), 'Sok Nita');
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    expect(find.byType(NavigationBar), findsOneWidget);
+    expect(fresh.user?['full_name'], 'Sok Nita');
+    expect(storage.read('obrs_welcomed'), isNotNull);
+  });
+
+  testWidgets('the welcome can be skipped and does not come back', (tester) async {
+    answer = common;
+    await app.signOut();
+    tester.view
+      ..physicalSize = const Size(360, 1400)
+      ..devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(ObrsApp(state: app));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Skip for now'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(NavigationBar), findsOneWidget);
+    final next = AppState(api: app.api, storage: app.storage, translations: app.translations);
+    expect(next.welcomed, isTrue);
+  });
+
   testWidgets('another server is checked first, and gets nothing of the old one', (tester) async {
     app.saveLastBooking(booking);
     answer = (r) => r.url.path == '/health/ready'
@@ -335,7 +419,9 @@ void main() {
       ..physicalSize = const Size(390, 2600)
       ..devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    app.openTab(AppTab.account);
+    app
+      ..welcomed = true
+      ..openTab(AppTab.account);
     await tester.pumpWidget(ObrsApp(state: app));
     await tester.pump(const Duration(milliseconds: 50));
 

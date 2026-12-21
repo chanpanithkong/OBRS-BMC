@@ -31,7 +31,7 @@ DERIVED: dict[str, set[str]] = {
     "restrictions": {"state_code"},
     "layouts": {"published"},
     "trips": {"sales_paused"},
-    "accounts": {"verified_at"},
+    "accounts": {"verified_at", "phone_verified_at"},
     "contacts": {"verified_at"},
     "cancellations": {"state_code", "requested_at"},
     "exchanges": {"new_item_id", "settlement_id"},

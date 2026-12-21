@@ -1,12 +1,14 @@
 """Authentication, MFA, Guest Challenge, and M01 IAM Action Endpoints (API-IAM-005, 010, 019..023, API-CUS-005)."""
 
 from datetime import datetime, timedelta
+import re
 import secrets
 from typing import Any
 import uuid
 
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, Request
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -18,7 +20,7 @@ from app.core.deps import (
     require_permission,
     resolve_public_tenant_id,
 )
-from app.core.exceptions import bad_request, conflict, forbidden, not_found, too_many_requests, unauthorized, unprocessable
+from app.core.exceptions import ApiException, bad_request, conflict, forbidden, not_found, too_many_requests, unauthorized, unprocessable
 from app.core.rbac import MODULES, ROLE_DEFINITIONS
 from app.core.security import (
     compute_totp_code,
@@ -34,14 +36,27 @@ from app.core.security import (
     verify_password,
     verify_totp_code,
 )
-from app.models import Account, Assignment, AuditEvent, Booking, Contact, GuestChallenge, Operator, Session, Staff, Station
+from app.models import (
+    Account,
+    Assignment,
+    AuditEvent,
+    Booking,
+    Contact,
+    GuestChallenge,
+    Operator,
+    Preference,
+    Session,
+    Staff,
+    Station,
+)
 from app.services.common import assert_row_version, record_audit_event, serialize_model
 from app.services.gateway_service import deliver_outbound_message
 
 router = APIRouter()
 
 PASSWORD_RESET = "password_reset"
-RESET_CODE_LIMIT = 5  # codes per e-mail in 15 minutes: with 5 tries each, guessing one is hopeless
+SIGN_IN = "sign_in"
+CODE_LIMIT = 5  # codes per contact in 15 minutes: with 5 tries each, guessing one is hopeless
 
 
 async def _issue_session_tokens(
@@ -78,7 +93,7 @@ async def _issue_session_tokens(
     elif passenger:
         claims["passenger_id"] = str(passenger.id)
         claims["role"] = "PAX"
-        actor = f"pax:{passenger.email}"
+        actor = f"pax:{passenger.login_name}"
     else:
         claims["role"] = "PAX"
         if checkout_ref:
@@ -221,25 +236,188 @@ async def auth_login(
         await db.execute(select(Account).where(Account.tenant_id == op.id, Account.email == email))
     ).scalar_one_or_none()
     if acct and verify_password(password, acct.password_hash):
-        tokens = await _issue_session_tokens(
-            db, op.id, request, passenger=acct, scope_code="passenger", mfa_verified=False
-        )
-        perms = await load_role_permissions(db, op.id, "PAX")
-        stations = (
-            await db.execute(select(Station).where(Station.tenant_id == op.id).order_by(Station.code.asc()))
-        ).scalars().all()
+        res = await _passenger_sign_in(db, op, request, acct)
         await db.commit()
-        return {
-            **tokens,
-            "principal_type": "passenger",
-            "user": {**serialize_model(acct), "role_code": "PAX"},
-            "operator": serialize_model(op),
-            "permissions": perms,
-            "stations": [serialize_model(s) for s in stations],
-            "assigned_station_ids": [],
-        }
+        return res
 
     raise unauthorized("INVALID_CREDENTIALS", "Invalid credentials")
+
+
+def _passenger_user(acct: Account) -> dict[str, Any]:
+    return {**serialize_model(acct), "role_code": "PAX", "has_password": acct.password_hash is not None}
+
+
+async def _passenger_sign_in(db: AsyncSession, op: Operator, request: Request, acct: Account) -> dict[str, Any]:
+    tokens = await _issue_session_tokens(db, op.id, request, passenger=acct, scope_code="passenger")
+    stations = (
+        await db.execute(select(Station).where(Station.tenant_id == op.id).order_by(Station.code.asc()))
+    ).scalars().all()
+    return {
+        **tokens,
+        "principal_type": "passenger",
+        "user": _passenger_user(acct),
+        "operator": serialize_model(op),
+        "permissions": await load_role_permissions(db, op.id, "PAX"),
+        "stations": [serialize_model(s) for s in stations],
+        "assigned_station_ids": [],
+    }
+
+
+def _sign_in_contact(value: str) -> tuple[str, str]:
+    """The contact as it is stored, and its channel. A number without a country code is Cambodian."""
+    value = value.strip()
+    if "@" in value:
+        if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", value):
+            raise unprocessable("INVALID_CONTACT", "Please enter a valid email address.")
+        return value.lower(), "email"
+    number = re.sub(r"[\s().-]", "", value)
+    if number.startswith("00"):
+        number = f"+{number[2:]}"
+    elif number.startswith("0"):
+        number = f"+855{number[1:]}"
+    if number.startswith("+8550"):
+        number = f"+855{number[5:]}"
+    if not re.fullmatch(r"\+[1-9][0-9]{7,14}", number):
+        raise unprocessable("INVALID_CONTACT", "Please enter a valid phone number (at least 8 digits).")
+    return number, "sms"
+
+
+async def _check_code_limit(db: AsyncSession, tenant_id: uuid.UUID, contact: str, action: str) -> None:
+    recent = (
+        await db.execute(
+            select(func.count(GuestChallenge.id)).where(
+                GuestChallenge.tenant_id == tenant_id,
+                GuestChallenge.contact_value == contact,
+                GuestChallenge.purpose_action == action,
+                GuestChallenge.created_at > utc_now() - timedelta(minutes=15),
+            )
+        )
+    ).scalar_one()
+    if recent >= CODE_LIMIT:
+        raise too_many_requests("CODE_RATE_LIMITED", "Too many codes requested; try again in 15 minutes")
+
+
+@router.post("/auth/passenger/code")
+async def auth_passenger_code(
+    payload: dict[str, Any] = Body(...),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Send a sign-in code. New and known contacts get the same answer (SEC-27); the account is opened on verify."""
+    tenant_id = await resolve_public_tenant_id(db, None, payload.get("operator_code"))
+    contact, channel = _sign_in_contact(str(payload.get("contact") or ""))
+    await _check_code_limit(db, tenant_id, contact, SIGN_IN)
+    code = f"{secrets.randbelow(900000) + 100000}"
+    ch = GuestChallenge(
+        tenant_id=tenant_id,
+        created_by="public:sign_in",
+        contact_value=contact,
+        channel=channel,
+        purpose_action=SIGN_IN,
+        code_digest=sha256_hex(code),
+        expires_at=utc_now() + timedelta(minutes=10),
+    )
+    db.add(ch)
+    await db.commit()
+    delivery = await deliver_outbound_message(
+        channel=channel,
+        recipient=contact,
+        subject="ICT BMC Express sign-in code",
+        body=f"Your ICT BMC Express sign-in code is {code}. It is valid for 10 minutes. Do not share it with anyone.",
+    )
+    if not delivery.get("delivered"):
+        raise ApiException(503, "CODE_NOT_SENT", "The code could not be sent. Try again later.")
+    res: dict[str, Any] = {
+        "challenge_id": str(ch.id),
+        "contact": contact,
+        "channel": channel,
+        "expires_at": ch.expires_at.isoformat(),
+    }
+    if settings.ENVIRONMENT != "production":
+        res["challenge_code_preview"] = code
+    return res
+
+
+@router.post("/auth/passenger/verify")
+async def auth_passenger_verify(
+    request: Request,
+    payload: dict[str, Any] = Body(...),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Sign in with the code; the first time, this opens the passenger's account."""
+    tenant_id = await resolve_public_tenant_id(db, None, payload.get("operator_code"))
+    try:
+        challenge_id = uuid.UUID(str(payload.get("challenge_id")))
+    except ValueError:
+        raise unprocessable("CHALLENGE_REQUIRED", "Ask for a code first")
+    now = utc_now()
+    ch = (
+        await db.execute(
+            select(GuestChallenge)
+            .where(
+                GuestChallenge.id == challenge_id,
+                GuestChallenge.tenant_id == tenant_id,
+                GuestChallenge.purpose_action == SIGN_IN,
+            )
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if not ch or ch.consumed_at is not None or (ensure_utc(ch.expires_at) or now) <= now:
+        raise unauthorized("CHALLENGE_EXPIRED", "This code has expired; ask for a new one")
+    if ch.attempts >= 5:
+        raise too_many_requests("CHALLENGE_RATE_LIMITED", "Too many wrong codes; ask for a new one")
+    ch.attempts += 1
+    if not secrets.compare_digest(ch.code_digest, sha256_hex(str(payload.get("code") or "").strip())):
+        await db.commit()
+        raise unauthorized("INVALID_CHALLENGE_CODE", "Incorrect verification code")
+    ch.consumed_at = now
+
+    by_email = ch.channel == "email"
+    # A phone number opens an account only where its owner confirmed it, never where somebody typed it on a form
+    owner = (
+        Account.email == ch.contact_value
+        if by_email
+        else (Account.phone == ch.contact_value) & Account.phone_verified_at.is_not(None)
+    )
+    find = select(Account).where(Account.tenant_id == tenant_id, owner)
+    acct = (await db.execute(find)).scalar_one_or_none()
+    created = acct is None
+    if acct is None:
+        locale = str(payload.get("locale") or "")
+        acct = Account(
+            tenant_id=tenant_id,
+            operator_id=tenant_id,
+            created_by="public:sign_in",
+            email=ch.contact_value if by_email else None,
+            phone=None if by_email else ch.contact_value,
+            phone_verified_at=None if by_email else now,
+            locale=locale if locale in ("en", "km", "zh") else settings.DEFAULT_LOCALE,
+            verified_at=now,
+        )
+        try:
+            async with db.begin_nested():
+                db.add(acct)
+        except IntegrityError:
+            # The same person confirmed two codes at once
+            acct, created = (await db.execute(find)).scalar_one(), False
+    if created:
+        for purpose in ("service", "promotional"):
+            db.add(
+                Preference(
+                    tenant_id=tenant_id, created_by="public:sign_in", account_id=acct.id, purpose=purpose,
+                    channel=ch.channel, allowed=purpose == "service", changed_at=now,
+                )
+            )
+    elif acct.verified_at is None:
+        acct.verified_at = now
+
+    op = (await db.execute(select(Operator).where(Operator.id == tenant_id))).scalar_one()
+    res = await _passenger_sign_in(db, op, request, acct)
+    await record_audit_event(
+        db, tenant_id, f"account:{acct.id}", "ACCOUNT_OPENED" if created else "LOGIN_SUCCESS",
+        f"account:{acct.id}", f"Confirmed by {ch.channel} code",
+    )
+    await db.commit()
+    return {**res, "created": created}
 
 
 @router.get("/auth/demo-totp")
@@ -267,8 +445,8 @@ async def auth_challenge(
     challenge_id = payload.get("challenge_id")
     code = payload.get("code")
     now = utc_now()
-    if action == PASSWORD_RESET:
-        raise unprocessable("INVALID_ACTION", "Use the password reset page for this")
+    if action in (PASSWORD_RESET, SIGN_IN):
+        raise unprocessable("INVALID_ACTION", "This code has its own page")
 
     # Step 2: Verify submitted challenge code
     if challenge_id and code:
@@ -280,10 +458,10 @@ async def auth_challenge(
                 )
             )
         ).scalar_one_or_none()
-        # A password code must never open a guest session
+        # A password or sign-in code must never open a guest session
         if (
             not ch
-            or ch.purpose_action == PASSWORD_RESET
+            or ch.purpose_action in (PASSWORD_RESET, SIGN_IN)
             or ch.consumed_at is not None
             or (ensure_utc(ch.expires_at) or now) <= now
         ):
@@ -470,7 +648,7 @@ async def auth_me(
     if ctx.staff:
         user_data = serialize_model(ctx.staff)
     elif ctx.passenger:
-        user_data = {**serialize_model(ctx.passenger), "role_code": "PAX"}
+        user_data = _passenger_user(ctx.passenger)
     else:
         user_data = {"id": str(ctx.session_id), "email": "guest@obrs.kh", "role_code": "PAX", "full_name": "Verified Guest"}
     return {
@@ -578,18 +756,7 @@ async def auth_forgot_password(
     if "@" not in email:
         raise unprocessable("EMAIL_REQUIRED", "Enter the e-mail address of your account")
     now = utc_now()
-    recent = (
-        await db.execute(
-            select(func.count(GuestChallenge.id)).where(
-                GuestChallenge.tenant_id == tenant_id,
-                GuestChallenge.contact_value == email,
-                GuestChallenge.purpose_action == PASSWORD_RESET,
-                GuestChallenge.created_at > now - timedelta(minutes=15),
-            )
-        )
-    ).scalar_one()
-    if recent >= RESET_CODE_LIMIT:
-        raise too_many_requests("RESET_RATE_LIMITED", "Too many codes requested; try again in 15 minutes")
+    await _check_code_limit(db, tenant_id, email, PASSWORD_RESET)
 
     target = await _reset_target(db, tenant_id, kind, email)
     code = f"{secrets.randbelow(900000) + 100000}"
@@ -891,6 +1058,8 @@ async def verify_passenger_account(
         raise not_found("ACCOUNT_NOT_FOUND", "Passenger account not found")
     assert_row_version(acct, payload.get("row_version"))
     acct.verified_at = utc_now()
+    if acct.email is None:
+        acct.phone_verified_at = acct.verified_at
     acct.row_version += 1
     await record_audit_event(db, ctx.tenant_id, ctx.actor_ref, "ACCOUNT_VERIFIED", f"account:{acct.id}")
     await db.commit()

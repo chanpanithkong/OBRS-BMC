@@ -3,7 +3,9 @@
 from datetime import date, datetime
 from decimal import Decimal
 import uuid
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, Numeric, Text, UniqueConstraint
+from sqlalchemy import (
+    Boolean, CheckConstraint, Date, DateTime, ForeignKey, Index, Integer, Numeric, Text, UniqueConstraint, text,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base, GUID, JSONType
@@ -171,16 +173,31 @@ class InventoryEvent(LedgerMixin, Base):
 # --- M07: Passenger identity and contact ---
 class Account(MasterMixin, Base):
     __tablename__ = "accounts"
-    __table_args__ = (UniqueConstraint("operator_id", "email", name="uq_accounts_operator_email"),)
+    __table_args__ = (
+        UniqueConstraint("operator_id", "email", name="uq_accounts_operator_email"),
+        CheckConstraint("email IS NOT NULL OR phone IS NOT NULL", name="ck_accounts_contact"),
+        # A number typed on a form proves nothing and may repeat; a confirmed one opens exactly one account
+        Index(
+            "uq_accounts_operator_confirmed_phone", "operator_id", "phone", unique=True,
+            postgresql_where=text("phone_verified_at IS NOT NULL"),
+            sqlite_where=text("phone_verified_at IS NOT NULL"),
+        ),
+    )
 
-    email: Mapped[str] = mapped_column(Text, index=True, nullable=False)
+    # Empty for a passenger who signs in with a phone number
+    email: Mapped[str | None] = mapped_column(Text, index=True, nullable=True)
     full_name: Mapped[str | None] = mapped_column(Text, nullable=True)
     full_name_km: Mapped[str | None] = mapped_column(Text, nullable=True)
     phone: Mapped[str | None] = mapped_column(Text, nullable=True)
+    phone_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     password_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
     locale: Mapped[str] = mapped_column(Text, default="en", nullable=False)
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True, nullable=True)
     operator_id: Mapped[uuid.UUID] = mapped_column(GUID(), ForeignKey("operators.id"), index=True, nullable=False)
+
+    @property
+    def login_name(self) -> str:
+        return self.email or self.phone or str(self.id)
 
 
 class Traveler(MasterMixin, Base):

@@ -33,6 +33,7 @@ _RATE_BUCKETS: dict[str, deque[float]] = {}
 _RATE_LIMITED_PREFIXES = (
     "/api/v1/auth/login",
     "/api/v1/auth/challenge",
+    "/api/v1/auth/passenger",
     "/api/v1/bookings/retrieve",
     "/api/v1/trips/search",
     "/api/v1/scans",

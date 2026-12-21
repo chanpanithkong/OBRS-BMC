@@ -148,7 +148,7 @@ class _AccountState extends State<_Account> with AppAccess {
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
     final user = app.user ?? const {};
-    final name = '${user['full_name'] ?? user['email'] ?? ''}';
+    final name = '${user['full_name'] ?? user['email'] ?? user['phone'] ?? ''}';
     final length = _newPassword.text.length;
     return PageFrame(
       title: tr('My Account'),
@@ -180,7 +180,8 @@ class _AccountState extends State<_Account> with AppAccess {
                   children: [
                     Text(name, style: text.titleLarge!.copyWith(color: Colors.white)),
                     for (final line in [
-                      if (user['email'] != null && user['email'] != name) '${user['email']}',
+                      for (final contact in [user['email'], user['phone']])
+                        if (contact != null && contact != name) '$contact',
                       if (!app.isPassenger) tr('Guest, without an account'),
                     ])
                       Text(line, style: text.bodySmall!.copyWith(color: const Color(0xFFCBD5E1))),
@@ -198,22 +199,28 @@ class _AccountState extends State<_Account> with AppAccess {
             child: Column(
               children: [
                 for (final pref in _preferences)
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(
-                      pref['purpose'] == 'service' ? tr('Service & Disruption Alerts') : tr('Promotional Fare Offers'),
-                      style: text.titleSmall,
-                    ),
-                    subtitle: Text(pref['channel'] == 'sms' ? tr('Phone') : tr('Email'), style: text.bodySmall),
-                    value: pref['allowed'] == true,
-                    onChanged: (v) => _do(
-                      () => api.patch('/preferences/${pref['id']}', {'allowed': v, 'row_version': pref['row_version']}),
+                  Material(
+                    type: MaterialType.transparency,
+                    child: SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        pref['purpose'] == 'service'
+                            ? tr('Service & Disruption Alerts')
+                            : tr('Promotional Fare Offers'),
+                        style: text.titleSmall,
+                      ),
+                      subtitle: Text(pref['channel'] == 'sms' ? tr('Phone') : tr('Email'), style: text.bodySmall),
+                      value: pref['allowed'] == true,
+                      onChanged: (v) => _do(
+                        () =>
+                            api.patch('/preferences/${pref['id']}', {'allowed': v, 'row_version': pref['row_version']}),
+                      ),
                     ),
                   ),
               ],
             ),
           ),
-        if (app.isPassenger)
+        if (app.isPassenger && user['has_password'] != false)
           Section(
             title: tr('Update Password'),
             child: Column(

@@ -34,7 +34,7 @@ def delivery_outcome(result: dict[str, Any]) -> str:
 
 
 async def booking_contact(db: AsyncSession, booking_id: Any) -> tuple[str | None, str]:
-    """The reachable contact for a booking: its own service contact, else the account e-mail."""
+    """The reachable contact for a booking: its own service contact, else the account's e-mail or phone."""
     ct = (
         await db.execute(
             select(Contact).where(Contact.booking_id == booking_id).order_by(Contact.created_at.asc())
@@ -42,12 +42,14 @@ async def booking_contact(db: AsyncSession, booking_id: Any) -> tuple[str | None
     ).scalars().first()
     if ct:
         return ct.contact_value, ct.channel
-    email = (
+    acct = (
         await db.execute(
-            select(Account.email).join(Booking, Booking.account_id == Account.id).where(Booking.id == booking_id)
+            select(Account).join(Booking, Booking.account_id == Account.id).where(Booking.id == booking_id)
         )
     ).scalar_one_or_none()
-    return email, "email"
+    if acct and not acct.email:
+        return acct.phone, "sms"
+    return acct.email if acct else None, "email"
 
 
 async def queue_booking_message(

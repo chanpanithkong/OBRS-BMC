@@ -8,6 +8,7 @@ import 'screens/payment_result_screen.dart';
 import 'screens/search_screen.dart';
 import 'screens/ticket_screen.dart';
 import 'screens/trips_screen.dart';
+import 'screens/welcome_screen.dart';
 
 class ObrsApp extends StatelessWidget {
   const ObrsApp({super.key, required this.state});
@@ -30,7 +31,7 @@ class ObrsApp extends StatelessWidget {
           darkTheme: buildTheme(Brightness.dark, app.lang),
           themeMode: app.themeMode,
           // Another server: every page starts again
-          home: MainShell(key: ValueKey(app.api.serverUrl)),
+          home: app.welcomed ? MainShell(key: ValueKey(app.api.serverUrl)) : const WelcomeScreen(),
         );
       },
     ),

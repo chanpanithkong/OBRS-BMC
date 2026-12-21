@@ -413,12 +413,14 @@ export default function CustomerCareDeskPage() {
                   >
                     <div className="min-w-0">
                       <p className="khmer-safe truncate font-bold text-foreground">
-                        {acc.full_name || acc.email}
+                        {acc.full_name || acc.email || acc.phone}
                       </p>
-                      <p className="flex items-center gap-1 truncate text-muted-fg">
-                        <Mail className="h-3 w-3 shrink-0" />
-                        {acc.email}
-                      </p>
+                      {acc.email && (
+                        <p className="flex items-center gap-1 truncate text-muted-fg">
+                          <Mail className="h-3 w-3 shrink-0" />
+                          {acc.email}
+                        </p>
+                      )}
                       {acc.phone && <p className="font-mono text-[11px] text-muted-fg">{acc.phone}</p>}
                     </div>
                     <Badge tone={acc.verified_at ? "success" : "neutral"} dot>

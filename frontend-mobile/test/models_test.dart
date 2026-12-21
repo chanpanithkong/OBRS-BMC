@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:obrs_mobile/core/config.dart';
+import 'package:obrs_mobile/core/dial_codes.dart';
 import 'package:obrs_mobile/core/format.dart';
 import 'package:obrs_mobile/models/booking_flow.dart';
 import 'package:obrs_mobile/screens/bank_page.dart';
@@ -21,6 +22,16 @@ CartLeg leg(String trip, List<String> seats) => CartLeg(
 );
 
 void main() {
+  test('writes phone numbers with their country code', () {
+    for (final typed in ['12 345 678', '012-345-678', '+855 12 345 678']) {
+      expect(fullPhone('855', typed), '+85512345678', reason: typed);
+    }
+    expect(fullPhone('855', '+33 6 12 34 56 78'), '+33612345678');
+    for (final wrong in ['', '12', 'abc']) {
+      expect(fullPhone('855', wrong), isNull, reason: wrong);
+    }
+  });
+
   test('reads the server address a tester types', () {
     expect(AppConfig.parseServer(' 192.168.1.10 '), 'http://192.168.1.10:8080');
     expect(AppConfig.parseServer('192.168.1.10:9000'), 'http://192.168.1.10:9000');

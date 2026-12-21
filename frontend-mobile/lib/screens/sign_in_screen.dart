@@ -7,13 +7,14 @@ import '../core/config.dart';
 import '../core/theme.dart';
 import '../models/booking_flow.dart';
 import '../widgets/booking_lookup.dart';
+import '../widgets/code_sign_in.dart';
 import '../widgets/contact_code.dart';
 import '../widgets/page_frame.dart';
 import '../widgets/server_address.dart';
 import '../widgets/ui.dart';
 import 'account_screen.dart';
 
-enum _View { account, booking, reset }
+enum _View { account, password, booking, reset }
 
 class SignInScreen extends StatefulWidget {
   const SignInScreen({super.key});
@@ -110,9 +111,9 @@ class _SignInScreenState extends State<SignInScreen> with AppAccess {
             child: _PasswordReset(
               operatorCode: _operatorCode,
               email: _email.text.trim(),
-              onBack: () => setState(() => _view = _View.account),
+              onBack: () => setState(() => _view = _View.password),
               onDone: (email) => setState(() {
-                _view = _View.account;
+                _view = _View.password;
                 _email.text = email;
                 _password.clear();
                 _problem = '';
@@ -122,7 +123,7 @@ class _SignInScreenState extends State<SignInScreen> with AppAccess {
           )
         else ...[
           Segmented(
-            value: _view,
+            value: _view == _View.booking ? _View.booking : _View.account,
             options: [(_View.account, tr('Passenger Account')), (_View.booking, tr('Find by PNR'))],
             onChanged: (v) => setState(() => _view = v),
           ),
@@ -132,9 +133,24 @@ class _SignInScreenState extends State<SignInScreen> with AppAccess {
               description: tr('Enter the booking code (PNR) from your email or SMS'),
               child: const BookingLookup(),
             )
+          else if (_view == _View.account)
+            Section(
+              title: tr('Sign in or create an account'),
+              description: tr('We send you a code. No password needed.'),
+              child: Column(
+                children: [
+                  CodeSignIn(onSignedIn: () => app.openTab(AppTab.trips)),
+                  const SizedBox(height: 4),
+                  TextButton(
+                    onPressed: () => setState(() => _view = _View.password),
+                    child: Text(tr('Sign in with a password')),
+                  ),
+                ],
+              ),
+            )
           else
             Section(
-              title: tr('Sign In'),
+              title: tr('Sign in with a password'),
               child: AutofillGroup(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
