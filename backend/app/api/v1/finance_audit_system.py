@@ -8,8 +8,8 @@ from pathlib import Path
 from typing import Any
 import uuid
 
-from fastapi import APIRouter, Body, Depends, File, Form, Header, Query, UploadFile
-from fastapi.responses import Response
+from fastapi import APIRouter, Body, Depends, File, Form, Header, Query, Request, UploadFile
+from fastapi.responses import PlainTextResponse, Response
 from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,6 +18,7 @@ from app.core.database import Base, get_db
 from app.core.deps import (
     PrincipalContext,
     assert_mfa,
+    get_current_principal,
     has_flag,
     require_permission,
     require_staff,
@@ -26,7 +27,17 @@ from app.core.deps import (
 from app.core.exceptions import conflict, forbidden, not_found, unprocessable
 from app.core.rbac import ACTION_FLAGS, DEFAULT_RBAC_MATRIX, MODULES, ROLE_DEFINITIONS
 from app.core.security import utc_now
-from app.services.gateway_service import check_gateways_health, check_redis_health, send_telegram_message
+from app.services.gateway_service import (
+    check_gateways_health,
+    check_redis_health,
+    send_facebook_messenger_message,
+    send_telegram_message,
+)
+from app.services.facebook_service import (
+    is_facebook_configured,
+    process_inbound_messenger_event,
+    verify_facebook_signature,
+)
 from app.services.telegram_service import (
     ALL_TELEGRAM_CATEGORIES,
     enabled_telegram_categories,
@@ -46,6 +57,7 @@ from app.models import (
     Message,
     Notification,
     Operator,
+    Preference,
     ReconciliationCase,
     Refund,
     ReportRun,
@@ -1131,6 +1143,7 @@ async def get_system_health(
                 "email_mode": "smtp_live" if settings.SMTP_HOST.strip() else "simulated_outbox",
                 "sms_mode": "sms_webhook_live" if settings.SMS_WEBHOOK_URL.strip() else "simulated_outbox",
                 "telegram_mode": "telegram_live" if is_telegram_configured() else "simulated_outbox",
+                "facebook_mode": "facebook_live" if is_facebook_configured() else "simulated_outbox",
             },
         },
     }
@@ -1206,6 +1219,107 @@ async def send_telegram_test(
     }
 
 
+@router.get("/webhooks/facebook", response_class=PlainTextResponse)
+async def verify_facebook_webhook(
+    hub_mode: str = Query(default="", alias="hub.mode"),
+    hub_verify_token: str = Query(default="", alias="hub.verify_token"),
+    hub_challenge: str = Query(default="", alias="hub.challenge"),
+) -> PlainTextResponse:
+    """Meta Webhook Verification Handshake (GET /api/v1/webhooks/facebook)."""
+    expected = settings.FACEBOOK_VERIFY_TOKEN.strip()
+    if hub_mode == "subscribe" and expected and hub_verify_token == expected:
+        return PlainTextResponse(content=hub_challenge, status_code=200)
+    raise forbidden("FACEBOOK_VERIFY_FAILED", "Invalid Facebook webhook verification token")
+
+
+@router.post("/webhooks/facebook")
+async def ingest_facebook_webhook(
+    request: Request,
+    x_hub_signature_256: str | None = Header(default=None, alias="X-Hub-Signature-256"),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Receive HMAC-SHA256 signed Facebook Messenger webhook events and reply automatically."""
+    raw_body = await request.body()
+    if not verify_facebook_signature(raw_body, x_hub_signature_256):
+        raise forbidden("INVALID_FACEBOOK_SIGNATURE", "Invalid or missing X-Hub-Signature-256 header")
+
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except Exception:
+        raise unprocessable("INVALID_JSON", "Webhook body must be valid JSON")
+
+    op = (
+        await db.execute(select(Operator).where(Operator.operator_code == "PP01").limit(1))
+    ).scalar_one_or_none() or (await db.execute(select(Operator).limit(1))).scalar_one_or_none()
+    if not op:
+        return {"status": "ignored", "processed": 0}
+
+    bind = db.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        await db.execute(text("SELECT set_config('app.current_tenant_id', :tid, true)"), {"tid": str(op.id)})
+
+    processed = 0
+    results: list[dict[str, Any]] = []
+    for entry in payload.get("entry") or []:
+        for event in entry.get("messaging") or []:
+            sender_id = str((event.get("sender") or {}).get("id") or "").strip()
+            msg_obj = event.get("message") or {}
+            if not sender_id or msg_obj.get("is_echo"):
+                continue
+            msg_text = str(msg_obj.get("text") or "").strip()
+            if not msg_text:
+                continue
+            mid = str(msg_obj.get("mid") or "").strip() or None
+            res = await process_inbound_messenger_event(db, op.id, sender_id, msg_text, mid=mid)
+            results.append(res)
+            if not res.get("duplicate"):
+                processed += 1
+
+    await db.commit()
+    return {"status": "ok", "processed": processed, "results": results}
+
+
+@router.get("/settings/facebook")
+async def get_facebook_settings(
+    ctx: PrincipalContext = Depends(require_permission("IAM", "view")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Return Facebook Messenger webhook configuration status and recent Messenger outbox deliveries."""
+    recent = (
+        await db.execute(
+            select(Message)
+            .where(Message.tenant_id == ctx.tenant_id, Message.channel == "messenger")
+            .order_by(Message.created_at.desc())
+            .limit(15)
+        )
+    ).scalars().all()
+    configured = is_facebook_configured()
+    return {
+        "configured": configured,
+        "mode": "facebook_live" if configured else "simulated_outbox",
+        "webhook_path": f"{settings.API_V1_STR}/webhooks/facebook",
+        "graph_version": settings.FACEBOOK_GRAPH_VERSION.strip() or "v21.0",
+        "has_app_secret": bool(settings.FACEBOOK_APP_SECRET.strip()),
+        "has_verify_token": bool(settings.FACEBOOK_VERIFY_TOKEN.strip()),
+        "has_page_token": bool(settings.FACEBOOK_PAGE_ACCESS_TOKEN.strip()),
+        "recent_messages": [serialize_model(m) for m in recent],
+    }
+
+
+@router.post("/settings/facebook/test")
+async def test_facebook_webhook_flow(
+    payload: dict[str, Any] = Body(default={}),
+    ctx: PrincipalContext = Depends(require_permission("IAM", "manage")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Simulate an inbound Messenger customer inquiry or send a direct test message to a PSID."""
+    psid = str(payload.get("recipient_psid") or "").strip() or "fb:simulated:admin-test"
+    inbound_text = str(payload.get("message") or "").strip() or "routes"
+    res = await process_inbound_messenger_event(db, ctx.tenant_id, psid, inbound_text)
+    await db.commit()
+    return res
+
+
 @router.get("/system/backup/export")
 async def export_tenant_backup(
     ctx: PrincipalContext = Depends(require_permission("IAM", "manage", require_mfa=True)),
@@ -1229,3 +1343,183 @@ async def export_tenant_backup(
         media_type="application/gzip",
         headers={"Content-Disposition": f'attachment; filename="obrs_tenant_{ts}.json.gz"'},
     )
+
+
+@router.get("/system/backups")
+async def list_full_backups(
+    ctx: PrincipalContext = Depends(require_permission("IAM", "view")),
+) -> dict[str, Any]:
+    """List full PostgreSQL .dump.gz backup archives in PG_BACKUP_DIR."""
+    backup_dir = Path(settings.PG_BACKUP_DIR)
+    items = []
+    if backup_dir.exists():
+        for f in sorted(backup_dir.glob("*.dump.gz"), key=lambda p: p.stat().st_mtime, reverse=True):
+            st = f.stat()
+            items.append(
+                {
+                    "filename": f.name,
+                    "size_bytes": st.st_size,
+                    "modified_at": datetime.fromtimestamp(st.st_mtime).isoformat() + "Z",
+                }
+            )
+    return {"directory": str(backup_dir), "items": items}
+
+
+@router.post("/system/backups/run")
+async def run_full_backup_now(
+    ctx: PrincipalContext = Depends(require_permission("IAM", "manage", require_mfa=True)),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Trigger an on-demand full PostgreSQL pg_dump (.dump.gz) archive (MFA required)."""
+    import asyncio
+    import shutil
+    from urllib.parse import urlparse
+
+    backup_dir = Path(settings.PG_BACKUP_DIR)
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    ts = utc_now().strftime("%Y%m%d_%H%M%S")
+    filename = f"manual_{ts}.dump.gz"
+    target_path = backup_dir / filename
+
+    bind = db.get_bind()
+    used_pg_dump = False
+    if bind is not None and bind.dialect.name == "postgresql" and shutil.which("pg_dump"):
+        dsn = settings.MIGRATION_DATABASE_URL.strip() or settings.DATABASE_URL.strip()
+        parsed = urlparse(dsn.replace("+asyncpg", ""))
+        env = {
+            "PGHOST": parsed.hostname or "postgres",
+            "PGPORT": str(parsed.port or 5432),
+            "PGUSER": parsed.username or "obrs",
+            "PGPASSWORD": parsed.password or "",
+            "PGDATABASE": (parsed.path or "/obrs").lstrip("/"),
+        }
+        proc = await asyncio.create_subprocess_exec(
+            "pg_dump",
+            "-Fc",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=env,
+        )
+        stdout, stderr = await proc.communicate()
+        if proc.returncode != 0:
+            raise unprocessable("BACKUP_FAILED", f"pg_dump failed: {stderr.decode('utf-8', errors='replace')[:240]}")
+        target_path.write_bytes(gzip.compress(stdout))
+        used_pg_dump = True
+    else:
+        # Test / SQLite fallback: write compressed tenant snapshot into .dump.gz archive
+        snapshot = {"exported_at": utc_now().isoformat(), "tenant_id": str(ctx.tenant_id), "mode": "fallback_snapshot"}
+        target_path.write_bytes(gzip.compress(json.dumps(snapshot).encode("utf-8")))
+
+    size_bytes = target_path.stat().st_size
+    await record_audit_event(
+        db,
+        ctx.tenant_id,
+        ctx.actor_ref,
+        "BACKUP_CREATED",
+        f"backup:{filename}",
+        "On-demand full database backup",
+        {"filename": filename, "size_bytes": size_bytes, "engine": "pg_dump" if used_pg_dump else "snapshot"},
+    )
+    await db.commit()
+    return {"filename": filename, "size_bytes": size_bytes, "engine": "pg_dump" if used_pg_dump else "snapshot"}
+
+
+@router.get("/system/backups/{filename}/download")
+async def download_full_backup(
+    filename: str,
+    ctx: PrincipalContext = Depends(require_permission("IAM", "manage", require_mfa=True)),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """Download a specific .dump.gz archive from PG_BACKUP_DIR (MFA required, path-traversal safe)."""
+    import re
+
+    if not re.match(r"^[A-Za-z0-9_.-]+\.dump\.gz$", filename) or ".." in filename:
+        raise unprocessable("INVALID_FILENAME", "Invalid backup archive filename")
+    target = Path(settings.PG_BACKUP_DIR) / filename
+    if not target.exists() or not target.is_file():
+        raise not_found("BACKUP_NOT_FOUND", "Backup archive not found")
+
+    await record_audit_event(
+        db,
+        ctx.tenant_id,
+        ctx.actor_ref,
+        "BACKUP_DOWNLOADED",
+        f"backup:{filename}",
+        "Full backup archive downloaded",
+        {"filename": filename, "size_bytes": target.stat().st_size},
+    )
+    await db.commit()
+    return Response(
+        content=target.read_bytes(),
+        media_type="application/gzip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.post("/devices/push-token")
+async def register_push_token(
+    payload: dict[str, Any] = Body(...),
+    ctx: PrincipalContext = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Register or enable mobile push notifications (FCM/APNs token) for the signed-in passenger account."""
+    if not ctx.passenger:
+        raise forbidden("PASSENGER_REQUIRED", "Push preferences belong to a signed-in passenger account")
+    enabled = bool(payload.get("enabled", True))
+    token = str(payload.get("token") or "").strip()[:255]
+    platform = str(payload.get("platform") or "mobile").strip().lower()[:20]
+
+    pref = (
+        await db.execute(
+            select(Preference).where(
+                Preference.tenant_id == ctx.tenant_id,
+                Preference.account_id == ctx.passenger.id,
+                Preference.purpose == "push_notifications",
+            )
+        )
+    ).scalar_one_or_none()
+    now = utc_now()
+    channel_val = f"push:{platform}:{token}" if token else "push"
+    if pref:
+        pref.allowed = enabled
+        pref.channel = channel_val
+        pref.changed_at = now
+        pref.row_version += 1
+    else:
+        pref = Preference(
+            tenant_id=ctx.tenant_id,
+            created_by=ctx.actor_ref,
+            account_id=ctx.passenger.id,
+            purpose="push_notifications",
+            channel=channel_val,
+            allowed=enabled,
+            changed_at=now,
+        )
+        db.add(pref)
+    await db.commit()
+    return {"enabled": pref.allowed, "platform": platform, "registered": bool(token)}
+
+
+@router.delete("/devices/push-token")
+async def unregister_push_token(
+    ctx: PrincipalContext = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Disable mobile push notifications for the signed-in passenger account."""
+    if not ctx.passenger:
+        return {"enabled": False}
+    pref = (
+        await db.execute(
+            select(Preference).where(
+                Preference.tenant_id == ctx.tenant_id,
+                Preference.account_id == ctx.passenger.id,
+                Preference.purpose == "push_notifications",
+            )
+        )
+    ).scalar_one_or_none()
+    if pref:
+        pref.allowed = False
+        pref.changed_at = utc_now()
+        pref.row_version += 1
+        await db.commit()
+    return {"enabled": False}

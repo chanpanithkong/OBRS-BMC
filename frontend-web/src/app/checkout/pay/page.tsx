@@ -25,6 +25,7 @@ export default function CheckoutPayPage() {
   const [tenderCode, setTenderCode] = useState("HOSTED_CARD");
   const [remainingSecs, setRemainingSecs] = useState<number>(600);
   const [submitting, setSubmitting] = useState(false);
+  const [khqrPending, setKhqrPending] = useState<{ intentId: string; pnr: string; payload: string; merchant: string } | null>(null);
   const [confirmedResult, setConfirmedResult] = useState<any | null>(null);
   const [errorMsg, setErrorMsg] = useState("");
 
@@ -108,22 +109,42 @@ export default function CheckoutPayPage() {
         window.location.assign(pi.hosted_checkout_url);
         return;
       }
-      const payment = await apiFetch(`/payment-intents/${pi.id}/sandbox-pay`, {
+      if (tenderCode === "KHQR_BAKONG" && pi.khqr_payload) {
+        setKhqrPending({
+          intentId: pi.id,
+          pnr: bkg.pnr,
+          payload: pi.khqr_payload,
+          merchant: pi.merchant || operator?.display_name || "ICT BMC Express",
+        });
+        return;
+      }
+      await completeSandboxCapture(pi.id, bkg.pnr);
+    } catch (err: any) {
+      setErrorMsg(err?.message || tr("The payment did not go through. Try again."));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const completeSandboxCapture = async (intentId: string, pnr: string) => {
+    setSubmitting(true);
+    setErrorMsg("");
+    try {
+      const payment = await apiFetch(`/payment-intents/${intentId}/sandbox-pay`, {
         method: "POST",
         body: JSON.stringify({}),
       });
-
       if (payment.outcome === "late_capture_reconciliation") {
         setErrorMsg(
           tr("Seat hold expired before payment completed. Your payment has been queued for priority refund or rebooking.")
         );
         return;
       }
-
       const fullBooking = await apiFetch("/bookings/retrieve", {
         method: "POST",
-        body: JSON.stringify({ pnr: bkg.pnr }),
+        body: JSON.stringify({ pnr }),
       });
+      setKhqrPending(null);
       setConfirmedResult(fullBooking);
       saveLastBooking(fullBooking);
       saveCheckout(null);
@@ -335,16 +356,51 @@ export default function CheckoutPayPage() {
                   </div>
                 </div>
 
-                <Button
-                  type="submit"
-                  variant="primary"
-                  size="lg"
-                  disabled={submitting || remainingSecs === 0 || !otpVerified}
-                  className="w-full"
-                >
-                  <Lock className="h-4 w-4" />
-                  {submitting ? tr("Paying...") : `${tr("Pay")} ${formatMoney(ctxData.amount, ctxData.currency)}`}
-                </Button>
+                {khqrPending ? (
+                  <div className="overflow-hidden rounded-2xl border border-border bg-card shadow-sm">
+                    <div className="flex items-center justify-between bg-[#E1232E] px-4 py-3 text-white">
+                      <span className="text-sm font-black tracking-wide">KHQR · Bakong</span>
+                      <span className="font-mono text-xs font-semibold">
+                        {mm}:{ss}
+                      </span>
+                    </div>
+                    <div className="space-y-3 p-4 text-center">
+                      <div className="text-xs font-semibold text-muted-fg">{khqrPending.merchant}</div>
+                      <div className="text-xl font-black text-foreground tabular-nums">
+                        {formatMoney(ctxData.amount, ctxData.currency)}
+                      </div>
+                      <div className="mx-auto flex h-36 w-36 flex-col items-center justify-center rounded-xl border-2 border-dashed border-[#E1232E]/40 bg-muted/30 p-2">
+                        <QrCode className="h-20 w-20 text-foreground" />
+                        <span className="mt-1 font-mono text-[10px] text-muted-fg">EMVCo KHQR</span>
+                      </div>
+                      <div className="truncate rounded-lg bg-muted/50 px-2.5 py-1.5 font-mono text-[10px] text-muted-fg">
+                        {khqrPending.payload}
+                      </div>
+                      <Button
+                        type="button"
+                        variant="primary"
+                        size="lg"
+                        disabled={submitting || remainingSecs === 0}
+                        className="w-full"
+                        onClick={() => completeSandboxCapture(khqrPending.intentId, khqrPending.pnr)}
+                      >
+                        <CheckCircle2 className="h-4 w-4" />
+                        {submitting ? tr("Paying...") : tr("Confirm KHQR Payment")}
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="lg"
+                    disabled={submitting || remainingSecs === 0 || !otpVerified}
+                    className="w-full"
+                  >
+                    <Lock className="h-4 w-4" />
+                    {submitting ? tr("Paying...") : `${tr("Pay")} ${formatMoney(ctxData.amount, ctxData.currency)}`}
+                  </Button>
+                )}
                 {remainingSecs === 0 && (
                   <Button type="button" variant="outline" className="w-full" onClick={() => router.push("/search")}>
                     {tr("Time is up. Choose seats again")}

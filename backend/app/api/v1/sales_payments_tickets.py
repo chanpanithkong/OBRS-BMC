@@ -533,6 +533,7 @@ async def initiate_payment_intent(
         "hosted_checkout_url": checkout_url,
         "psp_mode": psp_session.get("mode", "hosted_sandbox"),
         "merchant": settings.PSP_MERCHANT,
+        "khqr_payload": psp_session.get("khqr_payload"),
     }
     await save_idempotency(db, ctx.tenant_id, ctx.actor_ref, "payment_intents_initiate", op_key, payload, 201, res)
     await db.commit()

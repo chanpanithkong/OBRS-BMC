@@ -7,6 +7,7 @@ WORKDIR /app
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
+    postgresql-client \
     fonts-noto-core \
     fonts-khmeros \
     fonts-wqy-microhei \

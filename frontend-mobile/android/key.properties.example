@@ -1,0 +1,5 @@
+# Copy to android/key.properties (never commit android/key.properties or your .jks keystore!)
+storePassword=CHANGE_ME_STORE_PASSWORD
+keyPassword=CHANGE_ME_KEY_PASSWORD
+keyAlias=obrs-release
+storeFile=../obrs-release-keystore.jks

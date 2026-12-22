@@ -4,11 +4,15 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   CheckCircle2,
   ClipboardCheck,
+  Maximize2,
+  Minimize2,
   QrCode,
   RefreshCw,
   ScanLine,
   Smartphone,
   Users,
+  Volume2,
+  VolumeX,
   XCircle,
 } from "lucide-react";
 import { useAuth } from "@/components/auth-provider";
@@ -45,6 +49,8 @@ export default function GateBoardingDeskPage() {
   const [selectedCallId, setSelectedCallId] = useState("");
   const [selectedDeviceId, setSelectedDeviceId] = useState("");
   const [manualToken, setManualToken] = useState("");
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [kioskMode, setKioskMode] = useState(false);
   const [lastScan, setLastScan] = useState<{
     ok: boolean;
     outcome: string;
@@ -99,6 +105,34 @@ export default function GateBoardingDeskPage() {
 
   const stationById = useMemo(() => Object.fromEntries(stations.map((s) => [s.id, s])), [stations]);
   const selectedTrip = useMemo(() => trips.find((t) => t.id === selectedTripId) || null, [trips, selectedTripId]);
+
+  const playScanTone = useCallback(
+    (ok: boolean) => {
+      if (!soundEnabled || typeof window === "undefined") return;
+      try {
+        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        const now = ctx.currentTime;
+        const freqs = ok ? [880, 1318.5] : [220, 185];
+        freqs.forEach((f, idx) => {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = ok ? "sine" : "sawtooth";
+          osc.frequency.setValueAtTime(f, now + idx * 0.11);
+          gain.gain.setValueAtTime(0.14, now + idx * 0.11);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.11 + 0.16);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(now + idx * 0.11);
+          osc.stop(now + idx * 0.11 + 0.17);
+        });
+      } catch {
+        // Audio playback may be blocked until first user gesture
+      }
+    },
+    [soundEnabled]
+  );
 
   const tripStopCalls = useMemo(() => {
     if (!selectedTrip) return [];
@@ -194,6 +228,7 @@ export default function GateBoardingDeskPage() {
         });
         const outcome = String(res.outcome_code || "BOARDED").toUpperCase();
         const isOk = outcome === "BOARDED" || outcome === "ACCEPTED";
+        playScanTone(isOk);
         setLastScan({
           ok: isOk,
           outcome: isOk ? "Boarded" : "Do Not Board",
@@ -209,6 +244,7 @@ export default function GateBoardingDeskPage() {
         setManualToken("");
         await handleGenerateManifest(true);
       } catch (err: any) {
+        playScanTone(false);
         setLastScan({
           ok: false,
           outcome: "Do Not Board",
@@ -265,6 +301,24 @@ export default function GateBoardingDeskPage() {
         subtitle="Scan tickets and see who is on the bus"
         action={
           <div className="flex flex-wrap gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setSoundEnabled((s) => !s)}
+              title={tr("Toggle scan sound chimes")}
+            >
+              {soundEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+              {soundEnabled ? tr("Sound On") : tr("Muted")}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setKioskMode((k) => !k)}
+              title={tr("Toggle full-width fast-queue kiosk mode")}
+            >
+              {kioskMode ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+              {kioskMode ? tr("Exit Kiosk") : tr("Kiosk Mode")}
+            </Button>
             <Button variant="outline" size="sm" onClick={loadAll} disabled={loading}>
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
               {tr("Refresh")}
@@ -331,7 +385,7 @@ export default function GateBoardingDeskPage() {
         <Section
           title="1. Scan Tickets"
           description="Use this phone's camera, or a USB or Bluetooth scanner"
-          className="lg:col-span-5"
+          className={kioskMode ? "lg:col-span-12" : "lg:col-span-5"}
         >
           <div className="space-y-4">
             <div>

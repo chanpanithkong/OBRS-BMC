@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 
 import '../core/api_client.dart';
 import '../core/app_state.dart';
@@ -31,6 +32,7 @@ class _PayScreenState extends State<PayScreen> with AppAccess {
   String _tender = 'HOSTED_CARD';
   bool _paying = false;
   String _problem = '';
+  Json? _khqr;
   Json? _paidBooking;
 
   @override
@@ -113,7 +115,34 @@ class _PayScreenState extends State<PayScreen> with AppAccess {
         await Navigator.pushReplacement(context, PaymentResultScreen.route(payment));
         return;
       }
-      final payment = await api.post('/payment-intents/${intent['id']}/sandbox-pay');
+      if (_tender == 'KHQR_BAKONG' && intent['khqr_payload'] is String && '${intent['khqr_payload']}'.isNotEmpty) {
+        if (mounted) {
+          setState(() {
+            _khqr = {
+              'intent_id': '${intent['id']}',
+              'pnr': pnr,
+              'payload': '${intent['khqr_payload']}',
+              'merchant': '${intent['merchant'] ?? 'ICT BMC Express'}',
+            };
+          });
+        }
+        return;
+      }
+      await _confirmSandboxCapture('${intent['id']}', pnr);
+    } catch (e) {
+      if (mounted) setState(() => _problem = explain(e, 'The payment did not go through. Try again.'));
+    } finally {
+      if (mounted) setState(() => _paying = false);
+    }
+  }
+
+  Future<void> _confirmSandboxCapture(String intentId, String pnr) async {
+    setState(() {
+      _paying = true;
+      _problem = '';
+    });
+    try {
+      final payment = await api.post('/payment-intents/$intentId/sandbox-pay');
       if (payment['outcome'] == 'late_capture_reconciliation') {
         throw ApiException(
           409,
@@ -126,7 +155,12 @@ class _PayScreenState extends State<PayScreen> with AppAccess {
       final booking = await app.retrieveBooking(pnr);
       await app.saveCheckout(null);
       app.bookingsChanged();
-      if (mounted) setState(() => _paidBooking = booking);
+      if (mounted) {
+        setState(() {
+          _khqr = null;
+          _paidBooking = booking;
+        });
+      }
     } catch (e) {
       if (mounted) setState(() => _problem = explain(e, 'The payment did not go through. Try again.'));
     } finally {
@@ -144,6 +178,19 @@ class _PayScreenState extends State<PayScreen> with AppAccess {
   Widget build(BuildContext context) {
     final booking = _paidBooking;
     if (booking != null) return _Confirmed(booking: booking);
+    final khqr = _khqr;
+    if (khqr != null) {
+      return _KhqrSheet(
+        merchant: '${khqr['merchant']}',
+        payload: '${khqr['payload']}',
+        amount: formatMoney(_checkout.amount, _checkout.currency),
+        secondsLeft: _secondsLeft,
+        busy: _paying,
+        problem: _problem,
+        onConfirm: () => _confirmSandboxCapture('${khqr['intent_id']}', '${khqr['pnr']}'),
+        onBack: () => setState(() => _khqr = null),
+      );
+    }
     final text = Theme.of(context).textTheme;
     final p = context.colors;
     final verified = _checkout.contactVerified;
@@ -386,6 +433,105 @@ class _Confirmed extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _KhqrSheet extends StatelessWidget {
+  const _KhqrSheet({
+    required this.merchant,
+    required this.payload,
+    required this.amount,
+    required this.secondsLeft,
+    required this.busy,
+    required this.problem,
+    required this.onConfirm,
+    required this.onBack,
+  });
+
+  final String merchant;
+  final String payload;
+  final String amount;
+  final ValueNotifier<int> secondsLeft;
+  final bool busy;
+  final String problem;
+  final VoidCallback onConfirm;
+  final VoidCallback onBack;
+
+  @override
+  Widget build(BuildContext context) {
+    final app = context.app;
+    final text = Theme.of(context).textTheme;
+    final p = context.colors;
+    return PageFrame(
+      title: app.tr('KHQR / Bakong'),
+      step: 3,
+      children: [
+        Container(
+          width: double.infinity,
+          decoration: p.surface(radius: 24),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            children: [
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                color: const Color(0xFFE1232E),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text('KHQR · Bakong', style: text.titleMedium!.copyWith(color: Colors.white)),
+                    ValueListenableBuilder<int>(
+                      valueListenable: secondsLeft,
+                      builder: (_, secs, _) {
+                        final mm = '${secs ~/ 60}'.padLeft(2, '0');
+                        final ss = '${secs % 60}'.padLeft(2, '0');
+                        return Text('$mm:$ss', style: text.labelLarge!.copyWith(color: Colors.white));
+                      },
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  children: [
+                    Text(merchant, style: text.bodySmall),
+                    const SizedBox(height: 4),
+                    Text(amount, style: text.headlineSmall!.copyWith(color: p.primary)),
+                    const SizedBox(height: 16),
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(color: p.border),
+                      ),
+                      child: QrImageView(data: payload, size: 210, backgroundColor: Colors.white),
+                    ),
+                    const SizedBox(height: 14),
+                    if (problem.isNotEmpty) ...[Notice(problem), const SizedBox(height: 12)],
+                    AppButton(
+                      label: busy ? app.tr('Paying...') : app.tr('Confirm KHQR Payment'),
+                      icon: Icons.check_circle_outline_rounded,
+                      wide: true,
+                      busy: busy,
+                      onPressed: onConfirm,
+                    ),
+                    const SizedBox(height: 8),
+                    AppButton(
+                      label: app.tr('Change payment method'),
+                      kind: ButtonKind.outline,
+                      wide: true,
+                      onPressed: busy ? null : onBack,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }

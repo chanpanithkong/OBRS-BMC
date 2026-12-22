@@ -193,12 +193,24 @@ class _AccountState extends State<_Account> with AppAccess {
         ),
         const AppSettings(),
         if (AppConfig.canChangeServer) const ServerAddress(),
-        if (_preferences.isNotEmpty)
+        if (app.isPassenger)
           Section(
             title: tr('Communication & Alert Preferences'),
             child: Column(
               children: [
-                for (final pref in _preferences)
+                Material(
+                  type: MaterialType.transparency,
+                  child: SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(tr('Mobile Push Notifications'), style: text.titleSmall),
+                    subtitle: Text(tr('Boarding reminders and coach delay alerts'), style: text.bodySmall),
+                    value: _preferences.any((p) => p['purpose'] == 'push_notifications' && p['allowed'] == true),
+                    onChanged: (v) => _do(
+                      () => api.post('/devices/push-token', {'enabled': v, 'platform': 'mobile'}),
+                    ),
+                  ),
+                ),
+                for (final pref in _preferences.where((p) => p['purpose'] != 'push_notifications'))
                   Material(
                     type: MaterialType.transparency,
                     child: SwitchListTile(

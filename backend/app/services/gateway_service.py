@@ -148,6 +148,19 @@ async def deliver_outbound_message(
             thread_id=settings.TELEGRAM_THREAD_ID.strip() or None,
         )
 
+    if ch == "messenger":
+        return await send_facebook_messenger_message(
+            recipient_psid=recipient.strip(),
+            text=body,
+        )
+
+    if ch == "push":
+        return await send_fcm_push(
+            device_token=recipient.strip(),
+            title=subject or "ICT BMC Express",
+            body=body,
+        )
+
     # Without a gateway nothing leaves the system. That is fine for a demo, but production must see a failure.
     if settings.ENVIRONMENT == "production":
         return {"mode": "not_configured", "delivered": False, "error": f"No {ch} gateway is configured"}
@@ -201,6 +214,53 @@ async def send_telegram_message(
     return {"mode": "simulated_outbox", "delivered": True}
 
 
+async def send_facebook_messenger_message(
+    recipient_psid: str,
+    text: str,
+    page_access_token: str | None = None,
+) -> dict[str, Any]:
+    """Send a reply or notification to a Facebook Messenger user (PSID) via Meta Graph Send API."""
+    token = (page_access_token if page_access_token is not None else settings.FACEBOOK_PAGE_ACCESS_TOKEN).strip()
+    psid = recipient_psid.strip()
+
+    if token and psid and not psid.startswith("fb:simulated"):
+        version = settings.FACEBOOK_GRAPH_VERSION.strip() or "v21.0"
+        url = f"https://graph.facebook.com/{version}/me/messages"
+        payload = {
+            "messaging_type": "RESPONSE",
+            "recipient": {"id": psid},
+            "message": {"text": text[:2000]},
+        }
+        try:
+            async with httpx.AsyncClient(timeout=6.0) as client:
+                resp = await client.post(
+                    url,
+                    params={"access_token": token},
+                    json=payload,
+                )
+                data = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {}
+                ok = bool(resp.is_success and "error" not in data)
+                result: dict[str, Any] = {
+                    "mode": "facebook_live",
+                    "delivered": ok,
+                    "http_status": resp.status_code,
+                }
+                if not ok:
+                    err_obj = data.get("error") if isinstance(data.get("error"), dict) else {}
+                    result["error"] = err_obj.get("message") or f"Facebook Graph API HTTP {resp.status_code}"
+                return result
+        except Exception as exc:
+            return {"mode": "facebook_fallback_outbox", "delivered": False, "error": str(exc)}
+
+    if settings.ENVIRONMENT == "production":
+        return {
+            "mode": "not_configured",
+            "delivered": False,
+            "error": "Facebook Page Access Token or recipient PSID is not configured",
+        }
+    return {"mode": "simulated_outbox", "delivered": True}
+
+
 async def initiate_hosted_psp_session(
     intent_id: str,
     booking_id: str,
@@ -244,7 +304,80 @@ async def initiate_hosted_psp_session(
         "mode": "hosted_sandbox",
         "checkout_url": f"/checkout/pay?intent_id={intent_id}",
         "signature": sig,
+        "khqr_payload": build_khqr_emv_payload(
+            merchant_name=settings.PSP_MERCHANT,
+            amount=amount,
+            currency=currency,
+            reference=booking_id[:20],
+        ),
     }
+
+
+def _tlv(tag: str, value: str) -> str:
+    return f"{tag}{len(value):02d}{value}"
+
+
+def _crc16_ccitt(data: str) -> str:
+    crc = 0xFFFF
+    for b in data.encode("utf-8"):
+        crc ^= b << 8
+        for _ in range(8):
+            if crc & 0x8000:
+                crc = ((crc << 1) ^ 0x1021) & 0xFFFF
+            else:
+                crc = (crc << 1) & 0xFFFF
+    return f"{crc:04X}"
+
+
+def build_khqr_emv_payload(merchant_name: str, amount: str, currency: str, reference: str) -> str:
+    """Build a standards-compliant EMVCo / Bakong KHQR payload string with CRC-16/CCITT checksum."""
+    cur_code = "116" if currency.strip().upper() == "KHR" else "840"
+    acct_info = _tlv("00", "obrs@ictbmc") + _tlv("01", merchant_name[:25])
+    add_data = _tlv("01", reference[:25])
+    body = (
+        _tlv("00", "01")
+        + _tlv("01", "12")
+        + _tlv("29", acct_info)
+        + _tlv("52", "4131")
+        + _tlv("53", cur_code)
+        + _tlv("54", f"{float(amount):.2f}")
+        + _tlv("58", "KH")
+        + _tlv("59", merchant_name[:25])
+        + _tlv("60", "Phnom Penh")
+        + _tlv("62", add_data)
+        + "6304"
+    )
+    return body + _crc16_ccitt(body)
+
+
+async def send_fcm_push(
+    device_token: str,
+    title: str,
+    body: str,
+    data: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Send a mobile push notification via Firebase Cloud Messaging when FCM_SERVER_KEY is configured."""
+    key = settings.FCM_SERVER_KEY.strip()
+    token = device_token.strip()
+    if key and token and not token.startswith("sim:"):
+        try:
+            async with httpx.AsyncClient(timeout=6.0) as client:
+                resp = await client.post(
+                    "https://fcm.googleapis.com/fcm/send",
+                    headers={"Authorization": f"key={key}", "Content-Type": "application/json"},
+                    json={
+                        "to": token,
+                        "notification": {"title": title[:120], "body": body[:300]},
+                        "data": data or {},
+                    },
+                )
+                return {"mode": "fcm_live", "delivered": resp.is_success, "http_status": resp.status_code}
+        except Exception as exc:
+            return {"mode": "fcm_fallback_outbox", "delivered": False, "error": str(exc)}
+
+    if settings.ENVIRONMENT == "production":
+        return {"mode": "not_configured", "delivered": False, "error": "FCM_SERVER_KEY is not configured"}
+    return {"mode": "simulated_outbox", "delivered": True}
 
 
 def check_gateways_health() -> dict[str, Any]:
@@ -274,5 +407,25 @@ def check_gateways_health() -> dict[str, Any]:
             "configured": bool(settings.TELEGRAM_BOT_TOKEN.strip() and settings.TELEGRAM_CHAT_ID.strip()),
             "chat_id": settings.TELEGRAM_CHAT_ID.strip() or None,
             "thread_id": settings.TELEGRAM_THREAD_ID.strip() or None,
+        },
+        "facebook_messenger": {
+            "mode": (
+                "facebook_live"
+                if settings.FACEBOOK_APP_SECRET.strip()
+                and settings.FACEBOOK_VERIFY_TOKEN.strip()
+                and settings.FACEBOOK_PAGE_ACCESS_TOKEN.strip()
+                else "simulated_outbox"
+            ),
+            "configured": bool(
+                settings.FACEBOOK_APP_SECRET.strip()
+                and settings.FACEBOOK_VERIFY_TOKEN.strip()
+                and settings.FACEBOOK_PAGE_ACCESS_TOKEN.strip()
+            ),
+            "graph_version": settings.FACEBOOK_GRAPH_VERSION.strip() or "v21.0",
+        },
+        "fcm_push": {
+            "mode": "fcm_live" if settings.FCM_SERVER_KEY.strip() else "simulated_outbox",
+            "configured": bool(settings.FCM_SERVER_KEY.strip()),
+            "project_id": settings.FCM_PROJECT_ID.strip() or None,
         },
     }

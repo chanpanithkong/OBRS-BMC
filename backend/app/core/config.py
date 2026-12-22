@@ -38,6 +38,12 @@ class Settings(BaseSettings):
     TELEGRAM_CHAT_ID: str = ""
     TELEGRAM_THREAD_ID: str = ""
     TELEGRAM_EVENTS: str = "bookings,payments,boarding,disruptions,finance,security,alerts"
+    FACEBOOK_APP_SECRET: str = ""
+    FACEBOOK_VERIFY_TOKEN: str = ""
+    FACEBOOK_PAGE_ACCESS_TOKEN: str = ""
+    FACEBOOK_GRAPH_VERSION: str = "v21.0"
+    FCM_SERVER_KEY: str = ""
+    FCM_PROJECT_ID: str = ""
 
     DEFAULT_TIMEZONE: str = "Asia/Phnom_Penh"
     DEFAULT_LOCALE: str = "en"

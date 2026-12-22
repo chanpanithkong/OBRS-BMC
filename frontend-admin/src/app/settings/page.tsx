@@ -61,6 +61,12 @@ export default function SettingsWorkspacePage() {
   const [telegramCfg, setTelegramCfg] = useState<any | null>(null);
   const [telegramTestNote, setTelegramTestNote] = useState("");
   const [sendingTelegram, setSendingTelegram] = useState(false);
+  const [facebookCfg, setFacebookCfg] = useState<any | null>(null);
+  const [facebookTestMsg, setFacebookTestMsg] = useState("Phnom Penh to Siem Reap");
+  const [facebookTestReply, setFacebookTestReply] = useState<string | null>(null);
+  const [sendingFacebook, setSendingFacebook] = useState(false);
+  const [backupsList, setBackupsList] = useState<any[]>([]);
+  const [runningBackup, setRunningBackup] = useState(false);
 
   const [profileForm, setProfileForm] = useState({
     display_name: "",
@@ -104,7 +110,28 @@ export default function SettingsWorkspacePage() {
     apiFetch("/operators?page_size=20").then((r) => setOperatorsList(r.items || [])).catch(() => {});
     apiFetch("/audit-events?page_size=40").then((r) => setAudits(r.items || [])).catch(() => {});
     apiFetch("/settings/telegram").then(setTelegramCfg).catch(() => {});
+    apiFetch("/settings/facebook").then(setFacebookCfg).catch(() => {});
+    apiFetch("/system/backups").then((r) => setBackupsList(r.items || [])).catch(() => {});
   }, []);
+
+  const runFullBackupNow = async () => {
+    setRunningBackup(true);
+    setBanner(null);
+    try {
+      const res = await apiFetch("/system/backups/run", { method: "POST", body: JSON.stringify({}) });
+      const [bk, h] = await Promise.all([
+        apiFetch("/system/backups").catch(() => null),
+        apiFetch("/system/health").catch(() => null),
+      ]);
+      if (bk) setBackupsList(bk.items || []);
+      if (h) setHealth(h);
+      setBanner({ tone: "success", text: `${tr("Full backup archive created")}: ${res.filename}` });
+    } catch (err: any) {
+      setBanner({ tone: "danger", text: err?.message || tr("Failed to run backup (MFA required)") });
+    } finally {
+      setRunningBackup(false);
+    }
+  };
 
   const sendTelegramTest = async () => {
     setSendingTelegram(true);
@@ -136,6 +163,40 @@ export default function SettingsWorkspacePage() {
       setBanner({ tone: "danger", text: err?.message || tr("Telegram delivery failed") });
     } finally {
       setSendingTelegram(false);
+    }
+  };
+
+  const sendFacebookTest = async () => {
+    setSendingFacebook(true);
+    setBanner(null);
+    setFacebookTestReply(null);
+    try {
+      const res = await apiFetch("/settings/facebook/test", {
+        method: "POST",
+        body: JSON.stringify({ message: facebookTestMsg.trim() || "routes" }),
+      });
+      const [fb, msgRes] = await Promise.all([
+        apiFetch("/settings/facebook").catch(() => null),
+        apiFetch("/messages?page_size=30").catch(() => null),
+      ]);
+      if (fb) setFacebookCfg(fb);
+      if (msgRes) setMessages(msgRes.items || []);
+      if (res.reply_text) setFacebookTestReply(res.reply_text);
+      if (res.delivered) {
+        setBanner({
+          tone: "success",
+          text:
+            res.mode === "facebook_live"
+              ? tr("Facebook Messenger auto-reply sent via Meta Graph API")
+              : tr("Simulated Facebook Messenger reply recorded in outbox"),
+        });
+      } else {
+        setBanner({ tone: "danger", text: res.error || tr("Facebook Messenger delivery failed") });
+      }
+    } catch (err: any) {
+      setBanner({ tone: "danger", text: err?.message || tr("Facebook Messenger delivery failed") });
+    } finally {
+      setSendingFacebook(false);
     }
   };
 
@@ -567,6 +628,76 @@ export default function SettingsWorkspacePage() {
               </Section>
 
               <Section
+                title="Facebook Messenger Webhook & Auto-Reply"
+                description="Verify Meta webhooks, auto-reply live routes and fares, and escalate support requests to Customer Care"
+                actions={
+                  <Badge tone={facebookCfg?.configured ? "success" : "warning"} dot>
+                    {facebookCfg?.configured ? tr("Live Webhook Connected") : tr("Simulated Outbox")}
+                  </Badge>
+                }
+              >
+                <div className="grid gap-4 md:grid-cols-3">
+                  <div className="rounded-xl border border-border bg-muted/40 p-3.5">
+                    <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-fg">
+                      {tr("Webhook Callback Path")}
+                    </div>
+                    <div className="mt-1 font-mono text-xs font-bold text-fg">
+                      {facebookCfg?.webhook_path || "/api/v1/webhooks/facebook"}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-border bg-muted/40 p-3.5">
+                    <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-fg">
+                      {tr("Graph API Version")}
+                    </div>
+                    <div className="mt-1 font-mono text-sm font-bold text-fg">
+                      {facebookCfg?.graph_version || "v21.0"}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-border bg-muted/40 p-3.5">
+                    <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-fg">
+                      {tr("Configured Secrets")}
+                    </div>
+                    <div className="mt-1 flex flex-wrap gap-1.5">
+                      <Badge tone={facebookCfg?.has_app_secret ? "success" : "neutral"}>App Secret</Badge>
+                      <Badge tone={facebookCfg?.has_verify_token ? "success" : "neutral"}>Verify Token</Badge>
+                      <Badge tone={facebookCfg?.has_page_token ? "success" : "neutral"}>Page Token</Badge>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mt-4 flex flex-col gap-3 rounded-xl border border-border bg-muted/30 p-3.5 sm:flex-row sm:items-end">
+                  <div className="flex-1">
+                    <FieldLabel>Simulate Customer Messenger Inquiry</FieldLabel>
+                    <Input
+                      value={facebookTestMsg}
+                      onChange={(e) => setFacebookTestMsg(e.target.value)}
+                      placeholder={tr("Try: Phnom Penh to Siem Reap, my trips, or support")}
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    disabled={sendingFacebook}
+                    onClick={sendFacebookTest}
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                    {sendingFacebook ? tr("Testing...") : tr("Test Facebook Webhook")}
+                  </Button>
+                </div>
+
+                {facebookTestReply && (
+                  <div className="mt-3 whitespace-pre-line rounded-xl border border-primary/25 bg-accent/60 p-3.5 text-xs text-fg">
+                    {facebookTestReply}
+                  </div>
+                )}
+
+                <p className="mt-3 text-xs text-muted-fg">
+                  {tr("Configure FACEBOOK_APP_SECRET, FACEBOOK_VERIFY_TOKEN, and FACEBOOK_PAGE_ACCESS_TOKEN in .env, then subscribe your Meta App to messages on your public HTTPS webhook URL.")}
+                </p>
+              </Section>
+
+              <Section
                 title="Service & Disruption Message Outbox"
                 description="Deduplicated notification outbox isolated from checkout confirmation"
                 flush
@@ -696,14 +827,20 @@ export default function SettingsWorkspacePage() {
                 title="Infrastructure Integrations & Automated pg_backup"
                 description="Live status of MinIO private storage, daily pg_dump sidecar, and tenant backup export"
                 actions={
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    onClick={() => downloadFile("/system/backup/export", "obrs_tenant_snapshot.json.gz")}
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    {tr("Export Tenant Snapshot (.gz)")}
-                  </Button>
+                  <div className="flex flex-wrap gap-2">
+                    <Button variant="outline" size="sm" disabled={runningBackup} onClick={runFullBackupNow}>
+                      <Database className="h-3.5 w-3.5" />
+                      {runningBackup ? tr("Running Backup...") : tr("Run Full Backup Now")}
+                    </Button>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => downloadFile("/system/backup/export", "obrs_tenant_snapshot.json.gz")}
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      {tr("Export Tenant Snapshot (.gz)")}
+                    </Button>
+                  </div>
                 }
               >
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -720,6 +857,54 @@ export default function SettingsWorkspacePage() {
                       </p>
                     </div>
                   ))}
+                </div>
+              </Section>
+
+              <Section
+                title="Full PostgreSQL Backup Archives (.dump.gz)"
+                description="Daily automated and on-demand full database backups (MFA required to create or download)"
+                flush
+              >
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr>
+                        <Th>Archive File</Th>
+                        <Th>Size</Th>
+                        <Th>Created</Th>
+                        <Th>Action</Th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {backupsList.length === 0 ? (
+                        <tr>
+                          <td colSpan={4}>
+                            <TableEmpty message="No .dump.gz archives found yet" />
+                          </td>
+                        </tr>
+                      ) : (
+                        backupsList.map((b) => (
+                          <tr key={b.filename}>
+                            <td className="px-4 py-2.5 font-mono font-semibold text-primary">{b.filename}</td>
+                            <td className="px-4 py-2.5 tabular-nums text-muted-fg">
+                              {(Number(b.size_bytes || 0) / 1024).toFixed(1)} KB
+                            </td>
+                            <td className="px-4 py-2.5 font-mono text-muted-fg">{b.modified_at}</td>
+                            <td className="px-4 py-2.5">
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => downloadFile(`/system/backups/${b.filename}/download`, b.filename)}
+                              >
+                                <Download className="h-3.5 w-3.5" />
+                                {tr("Download")}
+                              </Button>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
                 </div>
               </Section>
 
